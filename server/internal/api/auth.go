@@ -73,11 +73,13 @@ func (a *App) operatorLogin(w http.ResponseWriter, r *http.Request) {
 	var passwordHash string
 	var tokenVersion int
 	var mfaEnabled bool
+	var requireMFA bool
 	err := a.db.QueryRow(r.Context(), `
 		SELECT u.id, u.username, u.display_name, u.password_hash, COALESCE(u.platform_role, ''), u.token_version,
 		       m.id, m.tenant_id, t.name, t.slug, m.role, m.status,
 		       COALESCE(ja.id, ''), COALESCE(ja.status, ''),
-		       (u.mfa_enabled_at IS NOT NULL AND u.mfa_secret IS NOT NULL)
+		       (u.mfa_enabled_at IS NOT NULL AND u.mfa_secret IS NOT NULL),
+		       t.require_mfa
 		FROM operator_users u
 		JOIN tenant_memberships m ON m.user_id=u.id AND m.status IN ('PENDING', 'ACTIVE')
 		JOIN tenants t ON t.id=m.tenant_id AND t.status='ACTIVE'
@@ -87,7 +89,7 @@ func (a *App) operatorLogin(w http.ResponseWriter, r *http.Request) {
 		LIMIT 1`, input.Username).Scan(
 		&identity.UserID, &identity.Username, &identity.DisplayName, &passwordHash, &identity.PlatformRole, &tokenVersion,
 		&identity.MembershipID, &identity.TenantID, &identity.TenantName, &identity.TenantSlug, &identity.Role, &identity.MembershipStatus,
-		&identity.ApplicationID, &identity.ApplicationStatus, &mfaEnabled,
+		&identity.ApplicationID, &identity.ApplicationStatus, &mfaEnabled, &requireMFA,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(input.Password))
@@ -111,6 +113,12 @@ func (a *App) operatorLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"mfa_required": true, "challenge_token": challenge, "expires_at": expiresAt})
+		return
+	}
+	// v0.8.0 强制 MFA：密码已验证，但租户要求两步验证而本账号还没启用时，
+	// 直接拒绝并且不创建任何会话——否则「强制」只停留在提示层面。
+	if requireMFA {
+		writeError(w, http.StatusForbidden, "mfa_enrollment_required", "This space requires two-factor authentication. Enable MFA for this account before signing in.")
 		return
 	}
 	a.completeOperatorLogin(w, r, identity, tokenVersion)
@@ -261,7 +269,7 @@ func (a *App) writePublicProduct(w http.ResponseWriter, r *http.Request, tenantI
 func (a *App) requireOperator(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := bearerToken(r)
-		claims, valid := verifyOperatorToken(a.cfg.OperatorTokenKey, token)
+		claims, valid := a.verifyOperatorAccessToken(token)
 		if token == "" || !valid {
 			writeError(w, http.StatusUnauthorized, "operator_auth_required", "Operator sign-in is required.")
 			return
@@ -292,6 +300,24 @@ func (a *App) requireOperator(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), operatorContextKey{}, identity)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// verifyOperatorAccessToken accepts a session token signed by the current key
+// and, only while a rotation is in flight, by OPERATOR_TOKEN_KEY_PREVIOUS.
+// The token v2 claims format is identical for both keys: only the signing key
+// may be one generation behind, which lets an operator rotate the secret
+// without signing every device out mid-session. Old-key sessions age out on
+// their own 8h TTL, which is why the retired key is temporary.
+func (a *App) verifyOperatorAccessToken(token string) (operatorTokenClaims, bool) {
+	if claims, ok := verifyOperatorToken(a.cfg.OperatorTokenKey, token); ok {
+		return claims, true
+	}
+	// An empty previous key must never be used: HMAC with a zero-length key
+	// would accept tokens signed with the empty secret.
+	if len(a.cfg.OperatorTokenPrevious) == 0 {
+		return operatorTokenClaims{}, false
+	}
+	return verifyOperatorToken(a.cfg.OperatorTokenPrevious, token)
 }
 
 func operatorIdentityFromContext(ctx context.Context) (operatorIdentity, bool) {

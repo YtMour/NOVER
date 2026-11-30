@@ -36,18 +36,21 @@ type Options struct {
 
 // Summary is the machine-readable result of a maintenance run.
 type Summary struct {
-	DryRun              bool     `json:"dry_run"`
-	Version             string   `json:"version,omitempty"`
-	SessionsExpired     int64    `json:"sessions_expired"`
-	SessionsRevoked     int64    `json:"sessions_revoked"`
-	TicketsExpired      int64    `json:"tickets_expired"`
-	CodesMarkedExpired  int64    `json:"codes_marked_expired"`
-	EntitlementsExpired int64    `json:"entitlements_marked_expired"`
-	OrphanFiles         int      `json:"orphan_files"`
-	OrphanFileSamples   []string `json:"orphan_file_samples,omitempty"`
-	EmptyDirectories    int      `json:"empty_directories"`
-	StorageDir          string   `json:"storage_dir,omitempty"`
-	Warnings            []string `json:"warnings,omitempty"`
+	DryRun              bool   `json:"dry_run"`
+	Version             string `json:"version,omitempty"`
+	SessionsExpired     int64  `json:"sessions_expired"`
+	SessionsRevoked     int64  `json:"sessions_revoked"`
+	TicketsExpired      int64  `json:"tickets_expired"`
+	CodesMarkedExpired  int64  `json:"codes_marked_expired"`
+	EntitlementsExpired int64  `json:"entitlements_marked_expired"`
+	OrphanFiles         int    `json:"orphan_files"`
+	// OrphanSupportAttachments counts the orphan files that live under a
+	// tenant support attachment prefix; they are also part of OrphanFiles.
+	OrphanSupportAttachments int      `json:"orphan_support_attachments"`
+	OrphanFileSamples        []string `json:"orphan_file_samples,omitempty"`
+	EmptyDirectories         int      `json:"empty_directories"`
+	StorageDir               string   `json:"storage_dir,omitempty"`
+	Warnings                 []string `json:"warnings,omitempty"`
 }
 
 // Run counts (and optionally removes) expired rows and unreferenced files.
@@ -107,26 +110,41 @@ func Run(ctx context.Context, pool *pgxpool.Pool, opts Options) (Summary, error)
 	if err != nil {
 		return summary, err
 	}
-	orphanFiles, emptyDirs, err := scanStorage(opts.StorageDir, referenced, now, minOrphanFileAge)
-	if err != nil {
+	if err := runStorageCleanup(&summary, referenced, opts, now); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			summary.Warnings = append(summary.Warnings, "storage cleanup skipped: storage directory does not exist")
 			return summary, nil
 		}
 		return summary, err
 	}
+	return summary, nil
+}
+
+// runStorageCleanup scans the storage root for unreferenced files and removes
+// them only when Apply is set. It is separated from Run so the dry-run and
+// age-threshold behavior can be tested without a database.
+func runStorageCleanup(summary *Summary, referenced map[string]struct{}, opts Options, now time.Time) error {
+	orphanFiles, emptyDirs, err := scanStorage(opts.StorageDir, referenced, now, minOrphanFileAge)
+	if err != nil {
+		return err
+	}
 	summary.OrphanFiles = len(orphanFiles)
 	summary.EmptyDirectories = len(emptyDirs)
 	summary.OrphanFileSamples = first(orphanFiles, 10)
+	for _, relative := range orphanFiles {
+		if isSupportAttachmentKey(relative) {
+			summary.OrphanSupportAttachments++
+		}
+	}
 
 	if !opts.Apply {
-		return summary, nil
+		return nil
 	}
 	if err := deleteOrphans(opts.StorageDir, orphanFiles); err != nil {
-		return summary, err
+		return err
 	}
 	removeEmptyDirectories(opts.StorageDir, emptyDirs)
-	return summary, nil
+	return nil
 }
 
 func countAndApply(ctx context.Context, pool *pgxpool.Pool, apply bool, countSQL, applySQL string) (int64, error) {
@@ -144,24 +162,50 @@ func countAndApply(ctx context.Context, pool *pgxpool.Pool, apply bool, countSQL
 	return tag.RowsAffected(), nil
 }
 
+// referencedObjectKeyQueries lists every table that keeps a private storage
+// key. A file is only deleted when no row mentions it, so a new upload surface
+// must be added here or its files would look like orphans.
+var referencedObjectKeyQueries = []string{
+	`SELECT object_key FROM assets`,
+	`SELECT object_key FROM product_images`,
+	// Support ticket attachments (0008 migration).
+	`SELECT storage_key FROM support_ticket_attachments`,
+}
+
 func loadReferencedObjectKeys(ctx context.Context, pool *pgxpool.Pool) (map[string]struct{}, error) {
-	rows, err := pool.Query(ctx, `SELECT object_key FROM assets UNION SELECT object_key FROM product_images`)
+	keys := make(map[string]struct{})
+	for _, query := range referencedObjectKeyQueries {
+		if err := collectObjectKeys(ctx, pool, query, keys); err != nil {
+			return nil, err
+		}
+	}
+	return keys, nil
+}
+
+func collectObjectKeys(ctx context.Context, pool *pgxpool.Pool, query string, keys map[string]struct{}) error {
+	rows, err := pool.Query(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("load referenced object keys: %w", err)
+		return fmt.Errorf("load referenced object keys: %w", err)
 	}
 	defer rows.Close()
-	keys := make(map[string]struct{})
 	for rows.Next() {
 		var key string
 		if err := rows.Scan(&key); err != nil {
-			return nil, fmt.Errorf("scan object key: %w", err)
+			return fmt.Errorf("scan object key: %w", err)
 		}
 		keys[normalizeKey(key)] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate object keys: %w", err)
+		return fmt.Errorf("iterate object keys: %w", err)
 	}
-	return keys, nil
+	return nil
+}
+
+// isSupportAttachmentKey reports whether a storage-relative key belongs to a
+// support attachment (tenants/<tenant>/support/<ticket>/<attachment>).
+func isSupportAttachmentKey(key string) bool {
+	segments := strings.Split(normalizeKey(key), "/")
+	return len(segments) >= 4 && segments[0] == "tenants" && segments[2] == "support"
 }
 
 // scanStorage returns unreferenced files older than minAge and directories that

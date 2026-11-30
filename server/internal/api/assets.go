@@ -193,6 +193,14 @@ func (a *App) uploadAsset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_file_name", "The file name must be between 1 and 240 characters.")
 		return
 	}
+	// Reject an unsupported extension before buffering the upload; the magic
+	// number is checked against the temporary file below.
+	if _, err := assetKindForFileName(name); err != nil {
+		if !writeAssetUploadGuardError(w, err) {
+			writeError(w, http.StatusInternalServerError, "internal_error", "The file could not be uploaded.")
+		}
+		return
+	}
 	id, err := randomID()
 	if err != nil {
 		a.logError(r, "create asset id failed", err)
@@ -242,6 +250,15 @@ func (a *App) uploadAsset(w http.ResponseWriter, r *http.Request) {
 	if err := tmp.Close(); err != nil {
 		a.logError(r, "close uploaded file failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The file could not be uploaded.")
+		return
+	}
+	// Content validation happens on the temporary file, before the final
+	// storage key is written. A rejection only removes the temporary file.
+	if err := validateUploadPath(name, tmpPath); err != nil {
+		if !writeAssetUploadGuardError(w, err) {
+			a.logError(r, "validate uploaded file failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The file could not be uploaded.")
+		}
 		return
 	}
 	mimeType := mime.TypeByExtension(filepath.Ext(name))

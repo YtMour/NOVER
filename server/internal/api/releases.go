@@ -45,6 +45,17 @@ func (input productReleaseInput) valid() bool {
 func (a *App) listProductReleases(w http.ResponseWriter, r *http.Request) {
 	identity, _ := operatorIdentityFromContext(r.Context())
 	productID := chi.URLParam(r, "productID")
+	// Cross-tenant products must look missing, not like an empty release list.
+	var exists bool
+	if err := a.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM products WHERE id=$1 AND tenant_id=$2)`, productID, identity.TenantID).Scan(&exists); err != nil {
+		a.logError(r, "check product for releases failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Product releases could not be loaded.")
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, "product_not_found", "Product was not found.")
+		return
+	}
 	rows, err := a.db.Query(r.Context(), `
 		SELECT r.id, r.tenant_id, r.product_id, r.version, r.changelog, r.status,
 		       COALESCE(r.created_by, ''), COALESCE(u.display_name, ''),

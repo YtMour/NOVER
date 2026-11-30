@@ -2,6 +2,56 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.8.0] - 2026-11-30
+
+主题：存储与安全加固（上传校验、租户隔离矩阵、审计导出、强制 MFA、令牌轮换）。
+
+### 上传安全
+
+- 交付文件上传改为扩展名白名单 + 文件魔数校验：PNG/JPEG/WebP/GIF、PDF/TXT/MD/CSV/JSON/EPUB、ZIP/APK/IPA/WHL/7Z/RAR/GZ/TAR、EXE/MSI/DMG/PKG、PS1/SH/BAT/CMD；未知扩展名返回 `415 asset_type_unsupported`，内容与扩展名不符返回 `415 upload_type_mismatch`。
+- ZIP 家族（zip/apk/ipa/whl/epub）检查中央目录：条目 ≤1000、单条目解压 ≤512 MiB、总量 ≤1 GiB、压缩比上限，拒绝绝对路径、`..`、反斜杠、盘符与符号链接，违规返回 `400 upload_archive_rejected`；只读中央目录，不做实际解压。
+- 工单附件复用同一套魔数与 ZIP 校验，附件白名单与错误码保持 v0.7.0 语义（额外使用 `upload_type_mismatch` / `upload_archive_rejected`）。
+- 上传先落临时文件，校验通过后才 rename 到最终存储键；失败清理临时文件，不产生孤儿或半成品。
+
+### 存储清理
+
+- `cmd/maintenance` 的引用集合纳入 `support_ticket_attachments.storage_key`，孤儿工单附件按既有 24 小时规则清理；摘要新增 `orphan_support_attachments`，人类可读输出同步。
+- 仍默认 dry-run，需 `-apply` 才删除。
+
+### 租户隔离负向矩阵
+
+- 新增 `TestIntegrationSecurityMatrix`：两个独立租户下覆盖商品创建/修改/状态、版本发布、文件删除、兑换码退款、工单读取/回复、附件下载、通知列表/已读、下载追踪、审计列表/导出，全部要求跨租户 404 且数据未被修改。
+- 矩阵验证审计导出只含会话租户事件，CSV 表头/转义/文件名、JSON 边界与非法参数 `400 invalid_audit_export`。
+
+### 审计导出
+
+- 新增 `GET /api/v1/cp-7f3c/audit-events/export?format=csv|json&from=&to=&limit=`（`audit.read`）：默认 CSV、默认 1000 行、上限 5000，RFC3339 时间范围，按会话租户与时间倒序。
+- CSV 为 `text/csv; charset=utf-8`，表头 `created_at,actor,action,resource_type,resource_id,metadata_json`，`Content-Disposition` 带日期文件名；JSON 返回 `{items,total,from,to}`。
+- 控制台审计页新增「导出 CSV」「导出 JSON」，按响应头文件名下载，失败展示后端错误。
+
+### 强制 MFA 与令牌轮换
+
+- 迁移 `0010_tenant_require_mfa.sql`：`tenants.require_mfa`（默认 `false`，老部署行为不变）。
+- 新增 `GET/PUT /api/v1/cp-7f3c/security`（`settings.read` / `settings.manage`）：读取当前租户策略与操作者 MFA 状态；开启时若操作者本人未启用 MFA 返回 `409 mfa_required_self`；缺字段 `400 invalid_security_settings`；写审计 `TENANT_SECURITY_UPDATED`。
+- 开启后未启用 MFA 的成员登录返回 `403 mfa_enrollment_required` 且不创建会话；已启用 MFA 的成员流程不变。
+- 运营令牌验签支持 `OPERATOR_TOKEN_KEY_PREVIOUS` 双密钥窗口（非空需 ≥32 字符），用于轮换；控制台「账户与安全」新增强制 MFA 开关。
+
+### 测试与文档
+
+- 新增 `upload_guard_test.go`、`audit_export_test.go`、`integration_security_test.go`、`security_settings_test.go`、`integration_security_settings_test.go`，扩展 support/maintenance/config 测试。
+- 单元 + 全量集成测试通过；`web`/`console` 构建通过；README、API、架构、运维、路线图、AGENTS、环境变量示例与 CHANGELOG 同步；新增 v0.8.0 计划与审计。
+
+### 兼容性说明
+
+- 交付文件扩展名收窄为白名单：`.exe/.msi/.dmg/.pkg/.7z/.rar` 等已覆盖，但自定义二进制扩展名会被 `415 asset_type_unsupported` 拒绝；需要时在白名单增加类型与魔数。
+- `dmg/pkg` 与脚本类不强制魔数（仅扩展名把关）；ZIP 只读中央目录、不解压。
+- 租户默认不强制 MFA，登录行为与 v0.7.0 一致；`require_mfa` 开启后仅影响未配置 MFA 的成员。
+- 审计导出为新增只读端点，不影响既有审计列表。
+
+### 未包含
+
+- S3/MinIO 接入（仍为可选备用，本地存储为唯一必需后端）、异步病毒扫描、RLS 全面改造、Passkey/WebAuthn、SBOM、K8s 部署。
+
 ## [0.7.0] - 2026-11-30
 
 主题：自助与触达（工单附件与 SLA、站内通知中心、目录搜索）。

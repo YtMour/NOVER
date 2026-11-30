@@ -9,21 +9,22 @@ import (
 )
 
 type Config struct {
-	Environment         string
-	Port                string
-	DatabaseURL         string
-	AdminUsername       string
-	AdminPassword       string
-	OperatorTokenKey    []byte
-	RedeemHMACKey       []byte
-	AccessTokenKey      []byte
-	RefundWebhookSecret []byte
-	StorageDir          string
-	MaxUploadBytes      int64
-	AllowedOrigins      []string
-	OperatorAPIPath     string
-	DefaultTenantName   string
-	DownloadTTLSeconds  int
+	Environment           string
+	Port                  string
+	DatabaseURL           string
+	AdminUsername         string
+	AdminPassword         string
+	OperatorTokenKey      []byte
+	OperatorTokenPrevious []byte // optional: retired key kept valid during rotation
+	RedeemHMACKey         []byte
+	AccessTokenKey        []byte
+	RefundWebhookSecret   []byte
+	StorageDir            string
+	MaxUploadBytes        int64
+	AllowedOrigins        []string
+	OperatorAPIPath       string
+	DefaultTenantName     string
+	DownloadTTLSeconds    int
 }
 
 func Load() (Config, error) {
@@ -34,8 +35,12 @@ func Load() (Config, error) {
 		AdminUsername:    env("ADMIN_USERNAME", "admin"),
 		AdminPassword:    env("ADMIN_PASSWORD", "admin"),
 		OperatorTokenKey: []byte(os.Getenv("OPERATOR_TOKEN_KEY")),
-		RedeemHMACKey:    []byte(os.Getenv("REDEEM_HMAC_KEY")),
-		AccessTokenKey:   []byte(os.Getenv("ACCESS_TOKEN_KEY")),
+		// Optional: empty disables the rotation fallback. When set it must be a
+		// real secret, so a short value fails startup instead of silently
+		// leaving half of the rotation window unprotected.
+		OperatorTokenPrevious: []byte(os.Getenv("OPERATOR_TOKEN_KEY_PREVIOUS")),
+		RedeemHMACKey:         []byte(os.Getenv("REDEEM_HMAC_KEY")),
+		AccessTokenKey:        []byte(os.Getenv("ACCESS_TOKEN_KEY")),
 		// Optional: an empty secret disables the external refund webhook and the
 		// endpoint answers 404 refund_webhook_disabled. When set it must be a
 		// real signing secret, so a short value fails startup instead of
@@ -61,6 +66,9 @@ func Load() (Config, error) {
 	}
 	if len(cfg.OperatorTokenKey) < 32 {
 		return Config{}, errors.New("OPERATOR_TOKEN_KEY must contain at least 32 characters")
+	}
+	if len(cfg.OperatorTokenPrevious) > 0 && len(cfg.OperatorTokenPrevious) < 32 {
+		return Config{}, errors.New("OPERATOR_TOKEN_KEY_PREVIOUS must be empty (rotation finished) or contain at least 32 characters")
 	}
 	if len(cfg.RedeemHMACKey) < 32 {
 		return Config{}, errors.New("REDEEM_HMAC_KEY must contain at least 32 characters")

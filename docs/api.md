@@ -280,6 +280,7 @@ curl -s -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login/mfa \
 - 商品切换为 `ACTIVE` 前必须至少有一个交付文件；
 - 版本发布要求商品为 `ACTIVE` 且该版本至少有一个文件；
 - 已发布文件不可删除；被兑换码引用的版本不可撤回（`release_in_use`）。
+- 交付文件上传（v0.8.0）按扩展名白名单校验并核对文件魔数，ZIP 家族（zip/apk/ipa/whl/epub）额外检查中央目录：条目 ≤1000、单条目解压 ≤512 MiB、总量 ≤1 GiB、压缩比上限，拒绝绝对路径、`..`、反斜杠、盘符与符号链接。未知扩展名 → `415 asset_type_unsupported`；魔数不符 → `415 upload_type_mismatch`；ZIP 不安全 → `400 upload_archive_rejected`。允许的扩展名：png/jpg/jpeg/webp/gif、pdf/txt/md/csv/json/epub、zip/apk/ipa/whl/7z/rar/gz/tar、exe/msi/dmg/pkg、ps1/sh/bat/cmd。
 
 ### 5.3 兑换码与活动
 
@@ -352,6 +353,8 @@ curl -s -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login/mfa \
 | `POST` | `/sessions/revoke-others` | 登录即可 |
 | `POST` | `/password` | 登录即可 |
 | `GET` | `/audit-events` | `audit.read` |
+| `GET` | `/audit-events/export` | `audit.read` |
+| `GET/PUT` | `/security` | `settings.read` / `settings.manage` |
 | `GET` | `/system/status` | `settings.read` |
 
 审核动作：`REVIEW`、`APPROVE`、`REJECT`。重复审核已完成状态返回 `409 application_status_conflict`；审核通过激活独立租户 OWNER。
@@ -395,6 +398,28 @@ GET /audit-events?limit=50&offset=0&action=REFUND&resource_type=redeem_code
   "has_more": false
 }
 ```
+
+审计导出（v0.8.0）：
+
+```text
+GET /audit-events/export?format=csv|json&from=2026-11-01T00:00:00Z&to=2026-11-30T23:59:59Z&limit=1000
+```
+
+- `format` 默认 `csv`；`limit` 默认 1000、最大 5000；`from`/`to` 为 RFC3339，非法或 `from > to` 返回 `400 invalid_audit_export`。
+- 只导出当前会话租户的事件，按 `created_at DESC`，最多 5000 条。
+- CSV：`text/csv; charset=utf-8`，表头 `created_at,actor,action,resource_type,resource_id,metadata_json`，`Content-Disposition: attachment; filename="audit-events-YYYYMMDD.csv"`，值由 `encoding/csv` 转义。
+- JSON：`{items:[...], total, from, to}`，`from`/`to` 为归一化到 UTC 的 RFC3339 或 `null`。
+
+空间安全设置（v0.8.0）：
+
+```text
+GET /api/v1/cp-7f3c/security        → {"require_mfa":false,"mfa_enabled":false}
+PUT /api/v1/cp-7f3c/security        {"require_mfa":true}
+```
+
+- 开启 `require_mfa` 后，未启用 MFA 的成员登录返回 `403 mfa_enrollment_required`，不创建会话；已启用 MFA 的成员仍走两步挑战。
+- 当前操作者自己未启用 MFA 时开启返回 `409 mfa_required_self`；缺字段返回 `400 invalid_security_settings`。
+- 修改写入租户审计 `TENANT_SECURITY_UPDATED`（`resource_type='tenant'`，metadata 含 `require_mfa`）。
 
 系统状态（升级/运维观测）：
 
@@ -466,7 +491,7 @@ GET /api/v1/cp-7f3c/system/status
 | `POST` | `/api/v1/cp-7f3c/support/tickets/{ticketID}/attachments` | 运营上传，`support.manage`；限流 30 次/小时/会话 |
 | `GET` | `/api/v1/cp-7f3c/support/attachments/{attachmentID}` | 运营下载，`support.read`；租户隔离 |
 
-附件错误码：`invalid_attachment`(400)、`attachment_too_large`(413)、`attachment_type_unsupported`(415)、`attachment_limit_reached`(409)、`ticket_closed`(409)。附件保存在本地私有存储（`STORAGE_DIR` 的 `tenants/{tenant_id}/support/{ticket_id}/{attachment_id}`），原文件名只作展示，不进入存储路径。
+附件错误码：`invalid_attachment`(400)、`attachment_too_large`(413)、`attachment_type_unsupported`(415)、`upload_type_mismatch`(415，内容与扩展名不符)、`upload_archive_rejected`(400，ZIP 结构不安全)、`attachment_limit_reached`(409)、`ticket_closed`(409)。附件保存在本地私有存储（`STORAGE_DIR` 的 `tenants/{tenant_id}/support/{ticket_id}/{attachment_id}`），原文件名只作展示，不进入存储路径。v0.8.0 起附件同样做魔数与 ZIP 结构校验（png/jpeg/pdf/txt/zip）。
 
 ### 5.6 运营通知中心
 
@@ -490,7 +515,7 @@ GET /api/v1/cp-7f3c/system/status
 | 注册申请 | `PENDING` / `REVIEWING` / `APPROVED` / `REJECTED` |
 | 售后工单 | `OPEN` / `PENDING` / `RESOLVED` / `CLOSED`（优先级 `LOW` / `NORMAL` / `HIGH`） |
 
-高频错误码：`operator_auth_required`、`operator_permission_required`、`rate_limited`、`invalid_code_format`、`code_expired`、`code_not_refundable`、`release_in_use`、`asset_immutable`、`delivery_asset_required`、`download_limit_reached`、`invalid_pagination`、`invalid_member`、`member_exists`、`member_not_found`、`member_self_forbidden`、`member_owner_protected`、`invalid_password`、`invalid_current_password`、`session_not_found`、`invalid_audit_filter`、`invalid_invitation`、`invitation_expired`、`invitation_used`、`invalid_mfa_code`、`mfa_challenge_invalid`、`mfa_already_enabled`、`mfa_setup_required`、`mfa_not_enabled`、`invalid_download_filter`、`invalid_webhook_payload`、`invalid_signature`、`webhook_timestamp_invalid`、`refund_webhook_disabled`、`invalid_ticket_input`、`invalid_ticket_status`、`invalid_ticket_priority`、`ticket_not_found`、`ticket_closed`、`invalid_attachment`、`attachment_too_large`、`attachment_type_unsupported`、`attachment_limit_reached`、`invalid_product_filter`。
+高频错误码：`operator_auth_required`、`operator_permission_required`、`rate_limited`、`invalid_code_format`、`code_expired`、`code_not_refundable`、`release_in_use`、`asset_immutable`、`delivery_asset_required`、`download_limit_reached`、`invalid_pagination`、`invalid_member`、`member_exists`、`member_not_found`、`member_self_forbidden`、`member_owner_protected`、`invalid_password`、`invalid_current_password`、`session_not_found`、`invalid_audit_filter`、`invalid_invitation`、`invitation_expired`、`invitation_used`、`invalid_mfa_code`、`mfa_challenge_invalid`、`mfa_already_enabled`、`mfa_setup_required`、`mfa_not_enabled`、`invalid_download_filter`、`invalid_webhook_payload`、`invalid_signature`、`webhook_timestamp_invalid`、`refund_webhook_disabled`、`invalid_ticket_input`、`invalid_ticket_status`、`invalid_ticket_priority`、`ticket_not_found`、`ticket_closed`、`invalid_attachment`、`attachment_too_large`、`attachment_type_unsupported`、`attachment_limit_reached`、`invalid_product_filter`、`asset_type_unsupported`、`upload_type_mismatch`、`upload_archive_rejected`、`invalid_audit_export`、`invalid_security_settings`、`mfa_required_self`、`mfa_enrollment_required`。
 
 权限点：`product.read`、`product.write`、`product.publish`、`fulfillment.write`、`code.issue`、`code.manage`、`activity.read`、`member.read`、`member.manage`、`audit.read`、`application.read`、`application.review`、`settings.read`、`settings.manage`、`support.read`、`support.manage`。OWNER 与 ADMIN 拥有成员管理与审计日志权限；售后工单对 OWNER / ADMIN / FULFILLMENT 开放回复与状态管理，EDITOR 与 ANALYST 只读。
 

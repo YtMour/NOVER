@@ -81,6 +81,7 @@ ReactBits 是可复制组件参考集合，不是本项目依赖的运行时包�
 - [2026-11-19 v0.5.0 审计](docs/audit-2026-11-19-v0.5.0.md)：本地升级、迁移状态、集成测试与验证体验
 - [2026-11-30 v0.6.0 审计](docs/audit-2026-11-30-v0.6.0.md)：售后工单、外部退款 Webhook、下载追踪与更新提示
 - [2026-11-30 v0.7.0 审计](docs/audit-2026-11-30-v0.7.0.md)：工单附件与 SLA、站内通知中心、目录搜索与筛选
+- [2026-11-30 v0.8.0 审计](docs/audit-2026-11-30-v0.8.0.md)：上传内容校验、租户隔离矩阵、审计导出、强制 MFA 与令牌轮换
 - [CHANGELOG](CHANGELOG.md)：版本变更记录
 
 ## 当前状态
@@ -98,6 +99,8 @@ MVP 已包含 Go API、两个独立 React 前端、PostgreSQL schema 和 Docker 
 2026-11-30 发布 v0.6.0「可运营 · 可信交付」：买家可在交付页直接发起售后工单并查看对话，运营在控制台「售后工单」按状态筛选、回复和调整优先级；外部平台退款可通过 HMAC 签名的 `POST /api/v1/integrations/refunds` Webhook 自动收权，与手工退款共用 `MANUAL` / `WEBHOOK` 来源与幂等台账；交付下载新增追踪码（`X-Download-Marker`）、买家下载历史与运营「下载追踪」视图，并在交付页列出权益范围内的版本更新。
 
 2026-11-30 发布 v0.7.0「自助与触达」：工单支持附件（截图/日志，本地私有存储，10 MiB/类型白名单/每单 10 个）与首响/解决 SLA，控制台标出逾期；新增租户站内通知中心，工单创建、买家回复、Webhook 退款与下载失败产生通知，顶栏铃铛显示未读数；公开目录支持服务端搜索、排序与按更新策略筛选。本版本继续使用本地存储，S3/MinIO 仅作为后续可选备用适配。
+
+2026-11-30 发布 v0.8.0「存储与安全加固」：交付文件与工单附件增加扩展名白名单、魔数与 ZIP 结构校验（防伪造扩展名、路径穿越与 ZIP 炸弹），`maintenance` 可清理孤儿附件；新增两租户负向矩阵证明商品/文件/兑换码/工单/附件/通知/下载/退款互不可见；审计日志支持 CSV/JSON 导出；新增租户级强制 MFA 与运营令牌双密钥轮换窗口。S3/MinIO 仍为可选备用，本地存储不引入对象存储依赖。
 
 ## 本地运行
 
@@ -195,6 +198,8 @@ $env:TEST_STORAGE_DIR = "D:\NOVER\tmp\integration-storage"
 | `POST` | `/api/v1/cp-7f3c/sessions/{id}/revoke` | 撤销指定会话 |
 | `POST` | `/api/v1/cp-7f3c/sessions/revoke-others` | 撤销除当前设备外的会话 |
 | `GET` | `/api/v1/cp-7f3c/audit-events` | 租户审计日志（筛选 + 分页） |
+| `GET` | `/api/v1/cp-7f3c/audit-events/export` | 审计导出（CSV/JSON，时间范围，最多 5000 条） |
+| `GET/PUT` | `/api/v1/cp-7f3c/security` | 租户强制 MFA 策略与当前操作者 MFA 状态 |
 | `GET` | `/api/v1/cp-7f3c/members` | 查看当前租户成员与角色 |
 | `GET/POST/PATCH` | `/api/v1/cp-7f3c/members[...]` | 查看成员、邀请/创建成员、调整角色/状态 |
 | `POST` | `/api/v1/cp-7f3c/members/invitations[...]` | 创建/查看/撤销一次性成员邀请 |

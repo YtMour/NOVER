@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -895,6 +896,26 @@ func (a *App) storeSupportAttachment(w http.ResponseWriter, r *http.Request, ten
 	if len(data) > supportAttachmentMaxBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "attachment_too_large", "Attachments must be smaller than 10 MB.")
 		return
+	}
+	// Content validation runs before any database work: the extension whitelist
+	// was applied above, the magic number and (for ZIP) the central directory
+	// are checked on the buffered payload. ZIP entries are never decompressed.
+	kind, err := inspectUploadKind(fileName, uploadHead(data))
+	if err != nil {
+		if !writeUploadGuardError(w, err) {
+			a.logError(r, "inspect support attachment failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The attachment could not be uploaded.")
+		}
+		return
+	}
+	if kind == uploadKindZIP {
+		if err := validateZipReader(bytes.NewReader(data), int64(len(data))); err != nil {
+			if !writeUploadGuardError(w, err) {
+				a.logError(r, "validate support attachment archive failed", err)
+				writeError(w, http.StatusInternalServerError, "internal_error", "The attachment could not be uploaded.")
+			}
+			return
+		}
 	}
 
 	ticketID := chi.URLParam(r, "ticketID")

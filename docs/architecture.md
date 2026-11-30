@@ -127,7 +127,7 @@ server/
 
 ```text
 tenants
-  id, name, slug, status, created_at, updated_at
+  id, name, slug, status, require_mfa, created_at, updated_at
 
 schema_migrations
   version, name, checksum, applied_at
@@ -253,11 +253,12 @@ v0.7.0 在工单上增加 SLA 快照（`first_response_due` 24h、`resolve_due` 
 
 管理员选择版本草稿并上传单个交付文件 → 服务端校验租户、商品与版本归属
 → 版本必须处于 DRAFT → 限制请求体和文件大小
-→ 写临时文件 → 计算 SHA-256 → 写入 private-assets 卷
+→ 落临时文件 → 扩展名白名单 + 文件魔数校验（ZIP 家族再查中央目录）
+→ 计算 SHA-256 → 校验通过后 rename 到 private-assets 卷
 → 保存文件元数据与 release_id
 ```
 
-MVP 上传不执行病毒扫描、归档解包检查或内容审查。
+v0.8.0 起上传做内容校验：扩展名白名单 + 魔数（PNG/JPEG/WebP/GIF/PDF/ZIP/7z/RAR/GZ/TAR/EXE/MSI 等），ZIP 家族检查条目数、解压总量、压缩比、路径穿越与符号链接；失败返回 `415 upload_type_mismatch` / `415 asset_type_unsupported` / `400 upload_archive_rejected`，临时文件清理、最终存储键不落。工单附件复用同一套魔数与 ZIP 校验。仍不执行病毒扫描、不实际解压，未来若增加解压/扫描流程仍需独立防护。
 
 控制台按当前租户/商品列出交付文件及 SHA-256 摘要。仅草稿版本文件可删除，删除操作先锁定版本并写入审计事件；已发布文件保持不可变。发布版本的重复请求返回原状态，不重写 `published_at`，避免改变已售权益的更新边界。上传持久化前再次锁定版本并检查草稿状态，签发凭证时在同一事务内锁定已发布版本。
 
@@ -284,7 +285,9 @@ MVP 使用 `private-assets` Docker 卷保存文件，应用数据库只记录对
 - 退款有两条入口：运营手工退款，以及外部平台签名 Webhook。两者都把兑换码标记 `REFUNDED` 并把关联权益 `REVOKED`，同时记录 `refund_source`（`MANUAL` / `WEBHOOK`）、原因与时间；Webhook 使用 `REFUND_WEBHOOK_SECRET` 做 HMAC-SHA256 验签（含 300 秒时间窗），以 `event_id` 作为幂等键，未配置密钥时端点返回 `404 refund_webhook_disabled`。
 - 兑换码只保存 HMAC/哈希；密钥从环境变量或密钥管理系统注入。
 - MVP 记录商品创建、文件上传、兑换码签发、凭证状态变更、退款、售后工单与下载事件；业务审计事件已绑定当前租户，并提供租户审计日志查询；Webhook 退款额外记录 `REFUND_WEBHOOK_APPLIED` 台账。
-- 运营登录支持可选的 TOTP 两步验证（SHA-1/6 位/30 秒，允许 ±1 窗口）；secret 使用由 `OPERATOR_TOKEN_KEY` 派生的 AES-GCM 密钥加密存储，另生成 10 个一次性恢复码（只存 SHA-256 哈希）。登录第一步返回 5 分钟 challenge token，第二步校验 TOTP 或恢复码后才创建会话。
+- 运营登录支持可选的 TOTP 两步验证（SHA-1/6 位/30 秒，允许 ±1 窗口）；secret 使用由 `OPERATOR_TOKEN_KEY` 派生的 AES-GCM 密钥加密存储，另生成 10 个一次性恢复码（只存 SHA-256 哈希）。登录第一步返回 5 分钟 challenge token，第二步校验 TOTP 或恢复码后才创建会话。v0.8.0 增加租户级 `require_mfa`：开启后未启用 MFA 的成员登录直接 `403 mfa_enrollment_required`，且开启动作要求操作者本人已启用 MFA（`409 mfa_required_self`）。
+- 运营会话验签支持双密钥：当前 `OPERATOR_TOKEN_KEY` 失败后可回退 `OPERATOR_TOKEN_KEY_PREVIOUS`（可选，长度 ≥32），用于轮换窗口；旧密钥清空后旧会话自然失效。
+- 租户隔离由服务端会话强制：所有运营查询带 `tenant_id`，跨租户行按不存在处理；v0.8.0 增加自动化负向矩阵覆盖商品/版本/文件/兑换码/权益/工单/附件/通知/下载/退款。审计导出同样只导出会话租户事件，CSV/JSON 二选一、限 5000 行。
 - 成员邀请与密码重置使用一次性 token（只存哈希，72 小时/2 小时有效），由运营者线下传递链接；接受后启用账号或重置密码并撤销旧会话。系统不发送邮件。
 - 每个 API 请求输出结构化访问日志（`request_id`、`method`、`path`、`route`、`status`、`duration_ms`、`ip`），响应头返回 `X-Request-Id`；健康检查不写访问日志。`/api/v1/meta` 公开版本、提交与环境信息。
 - `GET /metrics` 提供 Prometheus 文本指标（请求计数、in-flight、运行时长、构建信息）；公网部署应在反向代理限制访问。
@@ -332,6 +335,10 @@ MVP 使用 `private-assets` Docker 卷保存文件，应用数据库只记录对
 | 下载追踪与买家下载历史 | 已实现（追踪码 + 请求 ID，按租户/权益查询） |
 | 权益更新提示 | 已实现（交付响应列出权益范围内更新版本） |
 | 公开目录搜索与筛选 | 已实现（服务端 q/sort/update_policy，前端防抖与 URL 同步） |
+| 上传内容校验 | 已实现（扩展名白名单 + 魔数 + ZIP 结构检查，防伪造扩展名与 ZIP 炸弹/穿越） |
+| 孤儿附件清理 | 已实现（maintenance 扫描 `support_ticket_attachments` 引用，dry-run 默认、24h 最小年龄） |
+| 审计导出 | 已实现（CSV/JSON，`audit.read`，按会话租户与时间范围） |
+| 强制 MFA 与令牌轮换 | 已实现（租户 `require_mfa` + 运营令牌双密钥窗口） |
 | 对象存储（S3/MinIO） | 可选备用，默认本地卷；本版本不引入对象存储依赖 |
 | 成员管理、改密与会话管理 | 已实现；MFA、邀请设密、全设备策略待完善 |
 | TOTP 两步验证与恢复码 | 已实现（可选启用，secret 加密存储） |

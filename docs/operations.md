@@ -20,6 +20,7 @@ Compose 默认只绑定回环地址，公网部署必须在前面加 TLS 反向�
 | `POSTGRES_*` / `DATABASE_URL` | 数据库 | 强密码、独立实例、备份 |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | 首次引导账号 | 不使用 `admin/admin` |
 | `OPERATOR_TOKEN_KEY` | 运营会话签名 | ≥32 字符随机值，独立保管 |
+| `OPERATOR_TOKEN_KEY_PREVIOUS` | 轮换窗口的旧签名密钥 | 可选；非空需 ≥32 字符，轮换结束后清空 |
 | `REDEEM_HMAC_KEY` | 兑换码 HMAC | ≥32 字符随机值 |
 | `ACCESS_TOKEN_KEY` | 交付凭证签名 | ≥32 字符随机值 |
 | `ALLOWED_ORIGINS` | CORS 白名单 | 精确域名，逗号分隔 |
@@ -78,7 +79,7 @@ docker compose --profile ops run --rm maintenance -json
 | 过期下载票据 | 删除过期超过 1 天的票据 |
 | 过期兑换码 | `ASSIGNED` 且已过期的标记为 `EXPIRED`（保留历史） |
 | 过期权益 | `ACTIVE` 且已过期的标记为 `EXPIRED` |
-| 孤儿文件 | 删除无数据库引用且超过 24 小时的文件 |
+| 孤儿文件 | 删除无数据库引用且超过 24 小时的文件；包含工单附件（`tenants/*/support/*`），摘要字段 `orphan_support_attachments` |
 | 空目录 | 清理已空的租户/资源目录 |
 
 建议每日 cron：
@@ -88,6 +89,28 @@ docker compose --profile ops run --rm maintenance -json
 ```
 
 清理只处理过期与无引用数据；不会删除有效权益、已发布文件或审计事件。
+
+## 5.1 运营令牌轮换
+
+`OPERATOR_TOKEN_KEY` 用于运营会话签名，轮换会让旧会话逐步失效。v0.8.0 起支持双密钥窗口：
+
+1. 生成新密钥（≥32 字符），把当前值暂存到 `OPERATOR_TOKEN_KEY_PREVIOUS`，新值写入 `OPERATOR_TOKEN_KEY`。
+2. 重启 API；新会话用新密钥签名，旧会话经 previous 回退仍可验证。
+3. 等待超过一个会话有效期（当前固定 8 小时），期间观察登录与审计异常。
+4. 清空 `OPERATOR_TOKEN_KEY_PREVIOUS` 并再次重启；此后旧密钥签发的会话全部失效。
+
+回滚：把两个变量换回旧值即可恢复原签名密钥（新密钥下签发的会话会失效，需重新登录）。轮换不影响 `ACCESS_TOKEN_KEY` 签发的买家交付链接（服务端按哈希查找，不依赖重新计算），但重新兑换/签发会生成新链接。
+
+## 5.2 强制 MFA
+
+控制台「账户与安全 → 强制两步验证」（`PUT /api/v1/cp-7f3c/security`，需 `settings.manage`）可开启租户级 `require_mfa`：
+
+- 开启前当前操作者必须自己已启用 MFA，否则返回 `409 mfa_required_self`，避免把自己锁在门外。
+- 开启后，未配置 MFA 的成员登录返回 `403 mfa_enrollment_required`，不会创建会话；已配置的成员照常两步挑战。
+- 已登录会话不会立即失效；如需立即收紧，可在成员管理中撤销会话或等会话到期。
+- 关闭开关立即恢复为“MFA 可选”。
+
+建议先给所有管理员配置 MFA 并验证恢复码，再开启租户强制。若误开启且无人能登录，可由运维直接在数据库中执行 `UPDATE tenants SET require_mfa=false WHERE id='...'` 解围。
 
 ## 6. 备份与恢复
 

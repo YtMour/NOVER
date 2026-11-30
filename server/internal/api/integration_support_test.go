@@ -3,6 +3,7 @@
 package api
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -63,6 +64,27 @@ func TestIntegrationSupportTicketLifecycle(t *testing.T) {
 		t.Fatalf("create release status = %d", status)
 	}
 	uploadIntegrationAsset(t, client, adminToken, productID, release.ID, "support.txt", []byte("support payload"))
+	// Legitimate image, archive and installer uploads must keep working.
+	uploadIntegrationAsset(t, client, adminToken, productID, release.ID, "cover.png", integrationPNGPayload())
+	uploadIntegrationAsset(t, client, adminToken, productID, release.ID, "bundle.zip", integrationZipArchive(t, []integrationZipEntry{
+		{name: "readme.txt", data: []byte("bundle payload")},
+	}))
+	uploadIntegrationAsset(t, client, adminToken, productID, release.ID, "setup.exe", []byte("MZ\x90\x00synthetic installer"))
+	// A renamed text file, a traversal archive and a web page are rejected.
+	spoofedAssetStatus, spoofedAssetBody := uploadRawAsset(t, client, adminToken, productID, release.ID, "cover.png", []byte("plain text pretending to be a PNG"))
+	if spoofedAssetStatus != http.StatusUnsupportedMediaType || !strings.Contains(string(spoofedAssetBody), `"code":"upload_type_mismatch"`) {
+		t.Fatalf("spoofed asset status=%d body=%s", spoofedAssetStatus, spoofedAssetBody)
+	}
+	traversalAssetStatus, traversalAssetBody := uploadRawAsset(t, client, adminToken, productID, release.ID, "bundle.zip", integrationZipArchive(t, []integrationZipEntry{
+		{name: "../escape.txt", data: []byte("x")},
+	}))
+	if traversalAssetStatus != http.StatusBadRequest || !strings.Contains(string(traversalAssetBody), `"code":"upload_archive_rejected"`) {
+		t.Fatalf("traversal asset status=%d body=%s", traversalAssetStatus, traversalAssetBody)
+	}
+	htmlAssetStatus, htmlAssetBody := uploadRawAsset(t, client, adminToken, productID, release.ID, "landing.html", []byte("<!doctype html>"))
+	if htmlAssetStatus != http.StatusUnsupportedMediaType || !strings.Contains(string(htmlAssetBody), `"code":"asset_type_unsupported"`) {
+		t.Fatalf("html asset status=%d body=%s", htmlAssetStatus, htmlAssetBody)
+	}
 	if status := client.requestJSON(http.MethodPost, "/api/v1/cp-7f3c/products/"+productID+"/status", map[string]string{"status": "ACTIVE"}, adminToken, nil); status != http.StatusOK {
 		t.Fatalf("activate product status = %d", status)
 	}
@@ -133,7 +155,7 @@ func TestIntegrationSupportTicketLifecycle(t *testing.T) {
 	}
 
 	// --- buyer attachment upload, thread listing and download --------------
-	attachmentContent := []byte("synthetic screenshot payload \x89PNG")
+	attachmentContent := integrationPNGPayload()
 	uploadStatus, uploadBody := uploadSupportAttachment(t, client, "/api/v1/support/tickets/"+ticketID+"/attachments", buyerToken, "截图 1.png", attachmentContent)
 	if uploadStatus != http.StatusCreated {
 		t.Fatalf("buyer attachment upload status=%d body=%s", uploadStatus, uploadBody)
@@ -178,6 +200,18 @@ func TestIntegrationSupportTicketLifecycle(t *testing.T) {
 	rejectedStatus, rejectedBody := uploadSupportAttachment(t, client, "/api/v1/support/tickets/"+ticketID+"/attachments", buyerToken, "payload.exe", []byte("MZ synthetic"))
 	if rejectedStatus != http.StatusUnsupportedMediaType || !strings.Contains(string(rejectedBody), `"code":"attachment_type_unsupported"`) {
 		t.Fatalf("unsupported attachment status=%d body=%s", rejectedStatus, rejectedBody)
+	}
+	// A text file renamed to .png fails the magic-number check.
+	spoofedStatus, spoofedBody := uploadSupportAttachment(t, client, "/api/v1/support/tickets/"+ticketID+"/attachments", buyerToken, "screenshot.png", []byte("plain text pretending to be a screenshot"))
+	if spoofedStatus != http.StatusUnsupportedMediaType || !strings.Contains(string(spoofedBody), `"code":"upload_type_mismatch"`) {
+		t.Fatalf("spoofed attachment status=%d body=%s", spoofedStatus, spoofedBody)
+	}
+	// An archive holding a parent-directory entry is rejected as unsafe.
+	unsafeZipStatus, unsafeZipBody := uploadSupportAttachment(t, client, "/api/v1/support/tickets/"+ticketID+"/attachments", buyerToken, "logs.zip", integrationZipArchive(t, []integrationZipEntry{
+		{name: "../escape.txt", data: []byte("x")},
+	}))
+	if unsafeZipStatus != http.StatusBadRequest || !strings.Contains(string(unsafeZipBody), `"code":"upload_archive_rejected"`) {
+		t.Fatalf("unsafe zip attachment status=%d body=%s", unsafeZipStatus, unsafeZipBody)
 	}
 
 	// --- operator inbox, reply, status changes ----------------------------
@@ -244,7 +278,7 @@ func TestIntegrationSupportTicketLifecycle(t *testing.T) {
 	}
 
 	// A closed ticket rejects both replies and attachment uploads.
-	closedUploadStatus, closedUploadBody := uploadSupportAttachment(t, client, "/api/v1/support/tickets/"+ticketID+"/attachments", buyerToken, "after-close.png", []byte("closed"))
+	closedUploadStatus, closedUploadBody := uploadSupportAttachment(t, client, "/api/v1/support/tickets/"+ticketID+"/attachments", buyerToken, "after-close.png", integrationPNGPayload())
 	if closedUploadStatus != http.StatusConflict || !strings.Contains(string(closedUploadBody), `"code":"ticket_closed"`) {
 		t.Fatalf("closed attachment upload status=%d body=%s", closedUploadStatus, closedUploadBody)
 	}
@@ -289,6 +323,75 @@ func uploadSupportAttachment(t *testing.T, client *testClient, path, token, file
 		t.Fatalf("read attachment upload response: %v", err)
 	}
 	return response.StatusCode, payload
+}
+
+// uploadRawAsset posts one product asset without failing on a non-201 response
+// so the upload guard rejection contract can be asserted.
+func uploadRawAsset(t *testing.T, client *testClient, token, productID, releaseID, fileName string, content []byte) (int, []byte) {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("release_id", releaseID); err != nil {
+		t.Fatalf("write release field: %v", err)
+	}
+	part, err := writer.CreateFormFile("file", fileName)
+	if err != nil {
+		t.Fatalf("create asset form file: %v", err)
+	}
+	if _, err := part.Write(content); err != nil {
+		t.Fatalf("write asset form file: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close asset multipart writer: %v", err)
+	}
+	request, err := http.NewRequest(http.MethodPost, client.base+"/api/v1/cp-7f3c/products/"+productID+"/assets", &body)
+	if err != nil {
+		t.Fatalf("build asset upload request: %v", err)
+	}
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("upload asset: %v", err)
+	}
+	defer response.Body.Close()
+	payload, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read asset upload response: %v", err)
+	}
+	return response.StatusCode, payload
+}
+
+// integrationPNGPayload returns a byte slice that starts with the PNG signature
+// so it passes the v0.8.0 magic-number check.
+func integrationPNGPayload() []byte {
+	return append(append([]byte{}, validPNGHead...), []byte("synthetic screenshot payload")...)
+}
+
+type integrationZipEntry struct {
+	name string
+	data []byte
+}
+
+// integrationZipArchive builds a real ZIP archive in memory for upload
+// fixtures, including deliberately unsafe entry names.
+func integrationZipArchive(t *testing.T, entries []integrationZipEntry) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer := zip.NewWriter(&buffer)
+	for _, entry := range entries {
+		part, err := writer.Create(entry.name)
+		if err != nil {
+			t.Fatalf("create zip entry %q: %v", entry.name, err)
+		}
+		if _, err := part.Write(entry.data); err != nil {
+			t.Fatalf("write zip entry %q: %v", entry.name, err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close zip archive: %v", err)
+	}
+	return buffer.Bytes()
 }
 
 // downloadSupportAttachment streams one attachment and keeps the response

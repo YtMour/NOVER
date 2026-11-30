@@ -90,6 +90,7 @@ func printSummary(summary maintenance.Summary) {
 	fmt.Printf("  codes marked expired:   %d\n", summary.CodesMarkedExpired)
 	fmt.Printf("  entitlements expired:   %d\n", summary.EntitlementsExpired)
 	fmt.Printf("  orphan files:           %d\n", summary.OrphanFiles)
+	fmt.Printf("  orphan support files:   %d\n", summary.OrphanSupportAttachments)
 	fmt.Printf("  empty directories:      %d\n", summary.EmptyDirectories)
 	if summary.StorageDir != "" {
 		fmt.Printf("  storage root:           %s\n", summary.StorageDir)

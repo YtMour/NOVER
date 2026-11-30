@@ -1,9 +1,11 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, LockKeyhole, MonitorSmartphone, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react'
+import { KeyRound, LockKeyhole, MonitorSmartphone, RefreshCw, Save, ShieldCheck, Smartphone } from 'lucide-react'
+import { SkeletonLines } from '../../components/Skeleton'
 import { StatusMessage } from '../../components/StatusMessage'
 import { useToast } from '../../components/Toast'
-import { changeOperatorPassword, loadOperatorSessions, revokeOperatorSessionById, revokeOtherOperatorSessions } from '../../lib/api'
+import { changeOperatorPassword, loadOperatorSession, loadOperatorSessions, revokeOperatorSessionById, revokeOtherOperatorSessions } from '../../lib/api'
+import { loadTenantSecuritySettings, saveTenantSecuritySettings } from '../../lib/apiSecurity'
 import { describeError } from '../../lib/errors'
 import { MfaCard } from './MfaCard'
 
@@ -121,6 +123,74 @@ export function AccountView({ token }: { token: string }) {
       </section>
     </div>
     <MfaCard token={token} />
+    <TenantSecurityCard token={token} />
+  </section>
+}
+
+// 空间级「强制两步验证」开关（v0.8.0）。读取需要 settings.read，写入需要
+// settings.manage；没有读取权限时整卡隐藏，避免展示一条必然 403 的入口。
+function TenantSecurityCard({ token }: { token: string }) {
+  const queryClient = useQueryClient()
+  const toast = useToast()
+  const session = useQuery({ queryKey: ['operator-session', token], queryFn: () => loadOperatorSession(token), retry: false })
+  const canRead = session.data?.permissions.includes('settings.read') ?? false
+  const canManage = session.data?.permissions.includes('settings.manage') ?? false
+  const settings = useQuery({ queryKey: ['tenant-security', token], queryFn: () => loadTenantSecuritySettings(token), enabled: canRead, retry: false })
+  const [draft, setDraft] = useState<boolean | null>(null)
+
+  useEffect(() => {
+    if (settings.data) setDraft(settings.data.require_mfa)
+  }, [settings.data])
+
+  const mutation = useMutation({
+    mutationFn: (requireMfa: boolean) => saveTenantSecuritySettings(token, requireMfa),
+    onSuccess: async (result) => {
+      setDraft(result.require_mfa)
+      toast.success(result.require_mfa ? '已开启强制两步验证：未配置 MFA 的成员将无法登录。' : '已关闭强制两步验证。')
+      await queryClient.invalidateQueries({ queryKey: ['tenant-security', token] })
+    },
+    onError: (error) => {
+      // 保存失败时把开关拨回服务端已知状态，避免界面显示与后端不一致。
+      setDraft(settings.data?.require_mfa ?? null)
+      toast.error(describeError(error))
+    },
+  })
+
+  if (!canRead) return null
+
+  const persisted = settings.data?.require_mfa ?? false
+  const selfEnrolled = settings.data?.mfa_enabled ?? false
+  const dirty = draft !== null && draft !== persisted
+
+  function save() {
+    if (draft === null || !canManage) return
+    if (draft && !window.confirm('开启后，本空间中尚未配置两步验证的成员将无法登录，直到他们启用 MFA。确定开启？')) return
+    mutation.mutate(draft)
+  }
+
+  return <section className="admin-section account-card tenant-security-card">
+    <div className="admin-section-heading">
+      <div className="tool-icon tool-icon--amber"><ShieldCheck size={18} /></div>
+      <div><span className="section-kicker">SPACE POLICY</span><h2>强制两步验证</h2></div>
+      <button className="text-icon-button account-refresh" title="刷新安全设置" onClick={() => void settings.refetch()} disabled={settings.isFetching}><RefreshCw size={14} />刷新</button>
+    </div>
+    {settings.isError && <StatusMessage>{describeError(settings.error)}</StatusMessage>}
+    {settings.isLoading ? <SkeletonLines lines={2} label="正在读取空间安全设置" /> : settings.data && draft !== null ? <div className="tenant-security-panel">
+      <label className="tenant-security-toggle">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={draft}
+          disabled={!canManage || mutation.isPending}
+          aria-describedby="tenant-security-note"
+          onChange={(event) => setDraft(event.target.checked)}
+        />
+        <span><strong>要求本空间成员启用两步验证（MFA）</strong><small>{draft ? '已开启：未启用 MFA 的成员登录会返回 403 mfa_enrollment_required，不创建会话。' : '已关闭：成员可以只凭密码登录；已启用 MFA 的成员仍走两步挑战。'}</small></span>
+      </label>
+      <p className="field-note" id="tenant-security-note">开启后，本空间中尚未配置两步验证的成员将无法登录，需要先由他们完成 MFA 设置。开启前当前操作者本人必须已启用 MFA，否则保存会返回 409 mfa_required_self。{!selfEnrolled && draft ? ' 你本人还没有启用两步验证，请先在上面的两步验证卡片完成设置。' : ''}</p>
+      {!canManage && <StatusMessage kind="info">当前账号只有读取权限（settings.read），无法修改强制两步验证。</StatusMessage>}
+      {canManage && <button className="button button-primary" type="button" disabled={!dirty || mutation.isPending} onClick={save}><Save size={15} />{mutation.isPending ? '保存中…' : '保存安全设置'}</button>}
+    </div> : null}
   </section>
 }
 

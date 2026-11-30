@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp, ListFilter, RefreshCw, ScrollText } from 'lucide-react'
+import { ChevronDown, ChevronUp, Download, ListFilter, RefreshCw, ScrollText } from 'lucide-react'
 import { StatusMessage } from '../../components/StatusMessage'
 import { SkeletonRows } from '../../components/Skeleton'
 import { loadAuditEvents } from '../../lib/api'
+import { downloadAuditExport, saveAuditExport, type AuditExportFormat } from '../../lib/apiAuditExport'
 import { describeError } from '../../lib/errors'
 import type { AuditEvent } from '../../types'
 
@@ -17,6 +18,8 @@ export function AuditView({ token }: { token: string }) {
   const [actionInput, setActionInput] = useState('')
   const [resourceTypeInput, setResourceTypeInput] = useState('')
   const [filters, setFilters] = useState({ action: '', resource_type: '' })
+  const [exporting, setExporting] = useState<AuditExportFormat | null>(null)
+  const [exportError, setExportError] = useState<string | null>(null)
   const audit = useInfiniteQuery({
     queryKey: ['audit-events', token, filters],
     initialPageParam: 0,
@@ -43,9 +46,32 @@ export function AuditView({ token }: { token: string }) {
     setFilters({ action: '', resource_type: '' })
   }
 
+  // 导出最近 1000 条事件；租户与权限都在服务端按会话判定，失败展示
+  // 后端 message 与 code（describeError），成功则用响应头文件名下载。
+  async function exportEvents(format: AuditExportFormat) {
+    setExportError(null)
+    setExporting(format)
+    try {
+      const download = await downloadAuditExport(token, { format, limit: 1000 })
+      saveAuditExport(download)
+    } catch (error) {
+      setExportError(describeError(error))
+    } finally {
+      setExporting(null)
+    }
+  }
+
   return <section className="audit-view">
     <div className="overview-heading"><div><span className="section-kicker">AUDIT TRAIL</span><h2>审计日志</h2></div><span>{audit.isLoading ? '正在读取记录' : total === undefined ? '只读审计视图' : `共 ${total} 条记录`}</span></div>
     <div className="application-policy-banner"><ScrollText size={19} /><div><strong>关键操作只读留痕</strong><span>审计日志按时间倒序记录成员、商品、兑换与账户安全操作。当前视图只读，不能修改或删除历史记录。</span></div></div>
+    <div className="audit-export-bar">
+      <span>按当前空间导出最近 1000 条审计事件，文件包含时间、操作者、动作、资源与元数据。</span>
+      <div className="audit-export-actions">
+        <button className="button button-secondary" type="button" onClick={() => void exportEvents('csv')} disabled={exporting !== null}><Download size={15} />{exporting === 'csv' ? '正在导出…' : '导出 CSV'}</button>
+        <button className="button button-secondary" type="button" onClick={() => void exportEvents('json')} disabled={exporting !== null}><Download size={15} />{exporting === 'json' ? '正在导出…' : '导出 JSON'}</button>
+      </div>
+    </div>
+    {exportError && <StatusMessage>{exportError}</StatusMessage>}
     <form className="audit-filter-bar" onSubmit={applyFilters}>
       <label>操作动作 action<input value={actionInput} onChange={(event) => setActionInput(event.target.value)} maxLength={64} list="audit-actions" placeholder="例如：REFUND" /><datalist id="audit-actions">{KNOWN_ACTIONS.map((action) => <option value={action} key={action} />)}</datalist></label>
       <label>资源类型 resource_type<input value={resourceTypeInput} onChange={(event) => setResourceTypeInput(event.target.value)} maxLength={64} list="audit-resource-types" placeholder="例如：redeem_code" /><datalist id="audit-resource-types">{RESOURCE_TYPES.map((type) => <option value={type} key={type} />)}</datalist></label>

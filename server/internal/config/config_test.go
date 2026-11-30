@@ -62,3 +62,35 @@ func TestLoadRejectsInvalidOperatorAPIPath(t *testing.T) {
 		t.Fatal("operator API path with slashes should be rejected")
 	}
 }
+
+func TestLoadAcceptsOperatorTokenPrevious(t *testing.T) {
+	setRequiredConfig(t)
+	t.Setenv("OPERATOR_TOKEN_KEY_PREVIOUS", "previous-operator-token-key-with-32-bytes")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cfg.OperatorTokenPrevious) != "previous-operator-token-key-with-32-bytes" {
+		t.Fatalf("previous operator token key = %q", string(cfg.OperatorTokenPrevious))
+	}
+}
+
+func TestLoadWithoutOperatorTokenPreviousDisablesRotation(t *testing.T) {
+	setRequiredConfig(t)
+	t.Setenv("OPERATOR_TOKEN_KEY_PREVIOUS", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.OperatorTokenPrevious) != 0 {
+		t.Fatalf("previous operator token key should stay empty, got %q", string(cfg.OperatorTokenPrevious))
+	}
+}
+
+func TestLoadRejectsShortOperatorTokenPrevious(t *testing.T) {
+	setRequiredConfig(t)
+	t.Setenv("OPERATOR_TOKEN_KEY_PREVIOUS", "too-short-for-rotation")
+	if _, err := Load(); err == nil {
+		t.Fatal("previous operator token key shorter than 32 characters should be rejected")
+	}
+}
