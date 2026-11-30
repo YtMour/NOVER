@@ -362,8 +362,13 @@ func (a *App) createDownloadTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "asset_not_found", "This file is not available in your delivery.")
 		return
 	}
-	expires := time.Now().Add(time.Duration(a.cfg.DownloadTTLSeconds) * time.Second)
-	_, err = tx.Exec(r.Context(), `INSERT INTO download_tickets (id, tenant_id, entitlement_id, asset_id, token_hash, expires_at) VALUES ($1, $2, $3, $4, $5, $6)`, ticketID, tenantID, entitlementID, assetID, hashToken(ticket), expires)
+	issuedAt := time.Now()
+	// The marker is the buyer-facing trace code: it travels with the ticket
+	// response and every download event so support can correlate a download
+	// without handling the ticket token.
+	marker := newDownloadMarker(a.cfg.AccessTokenKey, entitlementID, assetID, ticketID, issuedAt)
+	expires := issuedAt.Add(time.Duration(a.cfg.DownloadTTLSeconds) * time.Second)
+	_, err = tx.Exec(r.Context(), `INSERT INTO download_tickets (id, tenant_id, entitlement_id, asset_id, token_hash, expires_at, marker) VALUES ($1, $2, $3, $4, $5, $6, $7)`, ticketID, tenantID, entitlementID, assetID, hashToken(ticket), expires, marker)
 	if err == nil {
 		_, err = tx.Exec(r.Context(), `UPDATE entitlements SET downloads_issued=downloads_issued+1 WHERE id=$1 AND tenant_id=$2`, entitlementID, tenantID)
 	}
@@ -377,15 +382,15 @@ func (a *App) createDownloadTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "A download link could not be created.")
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"url": "/api/v1/downloads/" + ticket, "expires_at": expires})
+	writeJSON(w, http.StatusCreated, map[string]any{"url": "/api/v1/downloads/" + ticket, "expires_at": expires, "marker": marker})
 }
 
 func (a *App) download(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
 	var item asset
-	var entitlementID, objectKey, tenantID string
+	var entitlementID, objectKey, tenantID, marker string
 	var expires time.Time
-	err := a.db.QueryRow(r.Context(), `SELECT a.id, a.product_id, a.file_name, a.mime_type, a.size_bytes, a.sha256, a.object_key, e.id, t.tenant_id, t.expires_at FROM download_tickets t JOIN tenants tenant ON tenant.id=t.tenant_id AND tenant.status='ACTIVE' JOIN assets a ON a.id=t.asset_id AND a.tenant_id=t.tenant_id JOIN entitlements e ON e.id=t.entitlement_id AND e.tenant_id=t.tenant_id WHERE t.token_hash=$1 AND e.status='ACTIVE' AND e.valid_until>NOW()`, hashToken(token)).Scan(&item.ID, &item.ProductID, &item.FileName, &item.MIMEType, &item.SizeBytes, &item.SHA256, &objectKey, &entitlementID, &tenantID, &expires)
+	err := a.db.QueryRow(r.Context(), `SELECT a.id, a.product_id, a.file_name, a.mime_type, a.size_bytes, a.sha256, a.object_key, e.id, t.tenant_id, t.expires_at, t.marker FROM download_tickets t JOIN tenants tenant ON tenant.id=t.tenant_id AND tenant.status='ACTIVE' JOIN assets a ON a.id=t.asset_id AND a.tenant_id=t.tenant_id JOIN entitlements e ON e.id=t.entitlement_id AND e.tenant_id=t.tenant_id WHERE t.token_hash=$1 AND e.status='ACTIVE' AND e.valid_until>NOW()`, hashToken(token)).Scan(&item.ID, &item.ProductID, &item.FileName, &item.MIMEType, &item.SizeBytes, &item.SHA256, &objectKey, &entitlementID, &tenantID, &expires, &marker)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !expires.After(time.Now())) {
 		writeError(w, http.StatusGone, "download_link_expired", "This download link has expired. Request a new link from your delivery page.")
 		return
@@ -395,14 +400,23 @@ func (a *App) download(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "The file could not be downloaded.")
 		return
 	}
+	// Failure events keep the same marker as the ticket, so support can tell a
+	// storage problem apart from a buyer that never came back.
+	recordFailure := func(reason string) {
+		if err := a.recordDownloadEvent(r, tenantID, entitlementID, item.ID, marker, "FAILED"); err != nil {
+			a.logger.Error("record failed download event failed", "marker", marker, "reason", reason, "error", err)
+		}
+	}
 	storagePath, validPath := safeStoragePath(a.cfg.StorageDir, objectKey)
 	if !validPath {
+		recordFailure("asset_path_invalid")
 		writeError(w, http.StatusInternalServerError, "asset_path_invalid", "The file could not be downloaded.")
 		return
 	}
 	file, err := os.Open(storagePath)
 	if err != nil {
 		a.logError(r, "open asset failed", err)
+		recordFailure("asset_unavailable")
 		writeError(w, http.StatusNotFound, "asset_unavailable", "The file is temporarily unavailable.")
 		return
 	}
@@ -412,16 +426,11 @@ func (a *App) download(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			a.logError(r, "inspect asset failed", err)
 		}
+		recordFailure("asset_unavailable")
 		writeError(w, http.StatusNotFound, "asset_unavailable", "The file is temporarily unavailable.")
 		return
 	}
-	eventID, err := randomID()
-	if err != nil {
-		a.logError(r, "create download event id failed", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "The file could not be downloaded.")
-		return
-	}
-	if _, err := a.db.Exec(r.Context(), `INSERT INTO download_events (id, tenant_id, entitlement_id, asset_id, result) VALUES ($1, $2, $3, $4, 'STARTED')`, eventID, tenantID, entitlementID, item.ID); err != nil {
+	if err := a.recordDownloadEvent(r, tenantID, entitlementID, item.ID, marker, "STARTED"); err != nil {
 		a.logError(r, "record download event failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The file could not be downloaded.")
 		return
@@ -429,5 +438,8 @@ func (a *App) download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", item.MIMEType)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": item.FileName}))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if marker != "" {
+		w.Header().Set("X-Download-Marker", marker)
+	}
 	http.ServeContent(w, r, item.FileName, info.ModTime(), file)
 }

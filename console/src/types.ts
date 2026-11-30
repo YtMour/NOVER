@@ -190,6 +190,9 @@ export type AdminActivity = {
   entitlement_until: string | null
   downloads_issued: number
   download_events: number
+  refund_source: '' | 'MANUAL' | 'WEBHOOK'
+  refund_reason: string
+  refunded_at: string | null
 }
 export type AdminActivitySummary = {
   total_codes: number

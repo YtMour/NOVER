@@ -9,37 +9,43 @@ import (
 )
 
 type Config struct {
-	Environment        string
-	Port               string
-	DatabaseURL        string
-	AdminUsername      string
-	AdminPassword      string
-	OperatorTokenKey   []byte
-	RedeemHMACKey      []byte
-	AccessTokenKey     []byte
-	StorageDir         string
-	MaxUploadBytes     int64
-	AllowedOrigins     []string
-	OperatorAPIPath    string
-	DefaultTenantName  string
-	DownloadTTLSeconds int
+	Environment         string
+	Port                string
+	DatabaseURL         string
+	AdminUsername       string
+	AdminPassword       string
+	OperatorTokenKey    []byte
+	RedeemHMACKey       []byte
+	AccessTokenKey      []byte
+	RefundWebhookSecret []byte
+	StorageDir          string
+	MaxUploadBytes      int64
+	AllowedOrigins      []string
+	OperatorAPIPath     string
+	DefaultTenantName   string
+	DownloadTTLSeconds  int
 }
 
 func Load() (Config, error) {
 	cfg := Config{
-		Environment:        env("APP_ENV", "development"),
-		Port:               env("PORT", "8080"),
-		DatabaseURL:        os.Getenv("DATABASE_URL"),
-		AdminUsername:      env("ADMIN_USERNAME", "admin"),
-		AdminPassword:      env("ADMIN_PASSWORD", "admin"),
-		OperatorTokenKey:   []byte(os.Getenv("OPERATOR_TOKEN_KEY")),
-		RedeemHMACKey:      []byte(os.Getenv("REDEEM_HMAC_KEY")),
-		AccessTokenKey:     []byte(os.Getenv("ACCESS_TOKEN_KEY")),
-		StorageDir:         env("STORAGE_DIR", "./runtime-data/files"),
-		AllowedOrigins:     originList(),
-		OperatorAPIPath:    env("OPERATOR_API_PATH", "cp-7f3c"),
-		DefaultTenantName:  env("DEFAULT_TENANT_NAME", "知屿默认空间"),
-		DownloadTTLSeconds: 300,
+		Environment:      env("APP_ENV", "development"),
+		Port:             env("PORT", "8080"),
+		DatabaseURL:      os.Getenv("DATABASE_URL"),
+		AdminUsername:    env("ADMIN_USERNAME", "admin"),
+		AdminPassword:    env("ADMIN_PASSWORD", "admin"),
+		OperatorTokenKey: []byte(os.Getenv("OPERATOR_TOKEN_KEY")),
+		RedeemHMACKey:    []byte(os.Getenv("REDEEM_HMAC_KEY")),
+		AccessTokenKey:   []byte(os.Getenv("ACCESS_TOKEN_KEY")),
+		// Optional: an empty secret disables the external refund webhook and the
+		// endpoint answers 404 refund_webhook_disabled. When set it must be a
+		// real signing secret, so a short value fails startup instead of
+		// silently accepting weak signatures.
+		RefundWebhookSecret: []byte(os.Getenv("REFUND_WEBHOOK_SECRET")),
+		StorageDir:          env("STORAGE_DIR", "./runtime-data/files"),
+		AllowedOrigins:      originList(),
+		OperatorAPIPath:     env("OPERATOR_API_PATH", "cp-7f3c"),
+		DefaultTenantName:   env("DEFAULT_TENANT_NAME", "知屿默认空间"),
+		DownloadTTLSeconds:  300,
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
@@ -61,6 +67,9 @@ func Load() (Config, error) {
 	}
 	if len(cfg.AccessTokenKey) < 32 {
 		return Config{}, errors.New("ACCESS_TOKEN_KEY must contain at least 32 characters")
+	}
+	if len(cfg.RefundWebhookSecret) > 0 && len(cfg.RefundWebhookSecret) < 32 {
+		return Config{}, errors.New("REFUND_WEBHOOK_SECRET must be empty (disabled) or contain at least 32 characters")
 	}
 	if cfg.Environment != "development" && cfg.Environment != "production" {
 		return Config{}, errors.New("APP_ENV must be development or production")

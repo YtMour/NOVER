@@ -19,14 +19,16 @@ const (
 	permissionApplicationReview permission = "application.review"
 	permissionSettingsRead      permission = "settings.read"
 	permissionSettingsManage    permission = "settings.manage"
+	permissionSupportRead       permission = "support.read"
+	permissionSupportManage     permission = "support.manage"
 )
 
 var tenantRolePermissions = map[string][]permission{
-	"OWNER":       {permissionProductRead, permissionProductWrite, permissionProductPublish, permissionFulfillmentWrite, permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionMemberRead, permissionMemberManage, permissionAuditRead},
-	"ADMIN":       {permissionProductRead, permissionProductWrite, permissionProductPublish, permissionFulfillmentWrite, permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionMemberRead, permissionMemberManage, permissionAuditRead},
-	"EDITOR":      {permissionProductRead, permissionProductWrite},
-	"FULFILLMENT": {permissionProductRead, permissionFulfillmentWrite, permissionCodeIssue, permissionCodeManage, permissionActivityRead},
-	"ANALYST":     {permissionProductRead, permissionActivityRead},
+	"OWNER":       {permissionProductRead, permissionProductWrite, permissionProductPublish, permissionFulfillmentWrite, permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionMemberRead, permissionMemberManage, permissionAuditRead, permissionSupportRead, permissionSupportManage},
+	"ADMIN":       {permissionProductRead, permissionProductWrite, permissionProductPublish, permissionFulfillmentWrite, permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionMemberRead, permissionMemberManage, permissionAuditRead, permissionSupportRead, permissionSupportManage},
+	"EDITOR":      {permissionProductRead, permissionProductWrite, permissionSupportRead},
+	"FULFILLMENT": {permissionProductRead, permissionFulfillmentWrite, permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionSupportRead, permissionSupportManage},
+	"ANALYST":     {permissionProductRead, permissionActivityRead, permissionSupportRead},
 }
 
 var platformRolePermissions = map[string][]permission{
@@ -57,6 +59,7 @@ func permissionNames(identity operatorIdentity) []string {
 		permissionProductRead, permissionProductWrite, permissionProductPublish, permissionFulfillmentWrite,
 		permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionMemberRead, permissionMemberManage,
 		permissionAuditRead, permissionApplicationRead, permissionApplicationReview, permissionSettingsRead, permissionSettingsManage,
+		permissionSupportRead, permissionSupportManage,
 	}
 	result := make([]string, 0, len(set))
 	for _, item := range ordered {

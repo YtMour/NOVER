@@ -125,6 +125,15 @@ func (a *App) redeem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"access_token": accessToken, "product_id": productID})
 }
 
+// deliveryUpdate is one published release that the entitlement's update policy
+// makes available on top of its base release.
+type deliveryUpdate struct {
+	ReleaseID   string    `json:"release_id"`
+	Version     string    `json:"version"`
+	Changelog   string    `json:"changelog"`
+	PublishedAt time.Time `json:"published_at"`
+}
+
 func (a *App) delivery(w http.ResponseWriter, r *http.Request) {
 	token := bearerToken(r)
 	if token == "" {
@@ -132,18 +141,20 @@ func (a *App) delivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var result struct {
-		EntitlementID string     `json:"entitlement_id"`
-		ValidUntil    time.Time  `json:"valid_until"`
-		MaxDownloads  int        `json:"max_downloads"`
-		DownloadsUsed int        `json:"downloads_used"`
-		BaseReleaseID string     `json:"base_release_id,omitempty"`
-		BaseVersion   string     `json:"base_version,omitempty"`
-		UpdatePolicy  string     `json:"update_policy"`
-		UpdateUntil   *time.Time `json:"update_until"`
-		Product       product    `json:"product"`
-		Assets        []asset    `json:"assets"`
+		EntitlementID string           `json:"entitlement_id"`
+		ValidUntil    time.Time        `json:"valid_until"`
+		MaxDownloads  int              `json:"max_downloads"`
+		DownloadsUsed int              `json:"downloads_used"`
+		BaseReleaseID string           `json:"base_release_id,omitempty"`
+		BaseVersion   string           `json:"base_version,omitempty"`
+		UpdatePolicy  string           `json:"update_policy"`
+		UpdateUntil   *time.Time       `json:"update_until"`
+		Product       product          `json:"product"`
+		Assets        []asset          `json:"assets"`
+		Updates       []deliveryUpdate `json:"updates"`
 	}
 	result.Assets = make([]asset, 0)
+	result.Updates = make([]deliveryUpdate, 0)
 	var tenantID string
 	var images []byte
 	err := a.db.QueryRow(r.Context(), `SELECT e.id, e.tenant_id, e.valid_until, e.max_downloads, e.downloads_issued, COALESCE(e.release_id, ''), COALESCE(base.version, ''), COALESCE(e.update_policy, 'LIFETIME'), e.update_until, `+
@@ -204,6 +215,48 @@ func (a *App) delivery(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := rows.Err(); err != nil {
 		a.logError(r, "iterate delivery assets failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The delivery could not be loaded.")
+		return
+	}
+
+	// Newer published releases the entitlement's update policy still covers.
+	// The base release itself is excluded, and the visibility CASE mirrors
+	// entitlementAssetVisibilitySQL so the update list can never advertise a
+	// version the buyer cannot download.
+	updateRows, err := a.db.Query(r.Context(), `
+		SELECT pr.id, pr.version, pr.changelog, pr.published_at
+		FROM entitlements e
+		JOIN product_releases pr ON pr.tenant_id=e.tenant_id AND pr.product_id=e.product_id
+		LEFT JOIN product_releases base ON base.id=e.release_id AND base.tenant_id=e.tenant_id
+		WHERE e.id=$1 AND e.tenant_id=$2
+		  AND pr.status='PUBLISHED'
+		  AND pr.published_at IS NOT NULL
+		  AND (e.release_id IS NULL OR pr.id <> e.release_id)
+		  AND (e.release_id IS NULL OR pr.published_at >= base.published_at)
+		  AND CASE COALESCE(e.update_policy, 'LIFETIME')
+			WHEN 'LIFETIME' THEN TRUE
+			WHEN 'TILL_DATE' THEN (e.update_until IS NOT NULL AND pr.published_at <= e.update_until)
+			WHEN 'CURRENT_ONLY' THEN FALSE
+			ELSE TRUE
+		  END
+		ORDER BY pr.published_at DESC, pr.id DESC`, result.EntitlementID, tenantID)
+	if err != nil {
+		a.logError(r, "load delivery updates failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The delivery could not be loaded.")
+		return
+	}
+	defer updateRows.Close()
+	for updateRows.Next() {
+		var item deliveryUpdate
+		if err := updateRows.Scan(&item.ReleaseID, &item.Version, &item.Changelog, &item.PublishedAt); err != nil {
+			a.logError(r, "scan delivery update failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The delivery could not be loaded.")
+			return
+		}
+		result.Updates = append(result.Updates, item)
+	}
+	if err := updateRows.Err(); err != nil {
+		a.logError(r, "iterate delivery updates failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The delivery could not be loaded.")
 		return
 	}

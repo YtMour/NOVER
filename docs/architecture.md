@@ -167,17 +167,29 @@ assets
 redeem_codes
   id, tenant_id, product_id, release_id, code_hmac, display_suffix, status, external_order_ref,
   expires_at, access_days, max_downloads, redeemed_at, entitlement_id,
-  update_policy, update_until
+  update_policy, update_until, refund_source(MANUAL/WEBHOOK), refund_reason, refunded_at
 
 entitlements
   id, tenant_id, redeem_code_id, product_id, release_id, access_token_hash, status, valid_until,
   max_downloads, downloads_issued, update_policy, update_until, created_at
 
 download_tickets
-  id, tenant_id, entitlement_id, asset_id, token_hash, expires_at, created_at
+  id, tenant_id, entitlement_id, asset_id, token_hash, marker, expires_at, created_at
 
 download_events
-  id, tenant_id, entitlement_id, asset_id, result, created_at
+  id, tenant_id, entitlement_id, asset_id, result, marker, request_id, created_at
+
+refund_webhook_events
+  id, event_id, tenant_id, order_ref, status(APPLIED/DUPLICATE/IGNORED/FAILED),
+  reason, refunded_codes, payload_json, received_at, processed_at
+
+support_tickets
+  id, tenant_id, entitlement_id, product_id, category(DOWNLOAD/LICENSE/REFUND/OTHER),
+  subject, status(OPEN/PENDING/RESOLVED/CLOSED), priority, buyer_label, requester,
+  last_message_at, created_at, updated_at
+
+support_ticket_messages
+  id, tenant_id, ticket_id, author_kind(BUYER/OPERATOR), author_label, body, created_at
 
 admin_events
   id, tenant_id, actor, action, resource_type, resource_id, metadata_json, created_at
@@ -194,6 +206,8 @@ platform_settings
 `redeem_codes.product_id` 标识买家购买的商品，`redeem_codes.release_id` 标识签发时选择的已发布起始版本。兑换流程将两者复制到权益；租户/商品/版本复合外键阻止跨租户、跨商品或跨版本错配。每批兑换码只对应工作台中选中的一个商品和一个起始版本。
 
 商品版本以 SemVer 记录在 `product_releases` 中。交付文件通过 `assets.release_id` 绑定版本草稿；只有商品已发布且该版本至少有一个文件时才能发布。交付查询返回通用文件、权益起始版本，以及按权益更新策略允许的后续已发布版本。更新策略在兑换码签发时从商品快照，兑换时复制到权益：`LIFETIME` 为起始版本+之后所有已发布版本，`TILL_DATE` 额外要求发布时点不晚于 `update_until`，`CURRENT_ONLY` 仅起始版本；起始版本本身始终可见。已被兑换码引用的发布版本不能撤回，避免既有权益失去基线。
+
+v0.6.0 新增三组运营数据：退款 Webhook 台账（`refund_webhook_events`，`event_id` 唯一即幂等键，记录 APPLIED/IGNORED/DUPLICATE/FAILED 与原始载荷）、售后工单（`support_tickets` + 追加式消息，按租户与权益索引）、下载追踪（票据与下载事件上的 `marker` 与 `request_id`）。退款来源同时写入 `redeem_codes.refund_source`（`MANUAL` / `WEBHOOK`），手工与自动退款共用同一收权语义：码 `REFUNDED`、权益 `REVOKED`、交付立即失效。
 
 实际建表时需要加唯一约束：
 
@@ -256,15 +270,15 @@ MVP 使用 `private-assets` Docker 卷保存文件，应用数据库只记录对
 - MVP 运营工作台使用 bcrypt 数据库密码换取 8 小时 HMAC 会话；服务端逐请求确认账号、成员关系、租户、角色和撤销状态。公开申请的期望密码同样只保存 bcrypt 哈希，待审成员可以登录但权限集合为空。开发首次启动引导 `admin/admin`，生产版本拒绝默认凭证并需接入正式 MFA。
 - 管理后台与公开兑换 API 使用不同权限中间件。租户角色新增 `member.manage` 与 `audit.read`：仅 OWNER/ADMIN 可以创建成员、调整角色/状态、查看租户审计日志；成员暂停会撤销其会话。
 - 账号安全：支持修改密码（保留当前会话、撤销其他设备）、查看并撤销自己的会话；运营登录限流为 30 次/分钟/IP。
-- 退款为运营手工动作：将兑换码标记 `REFUNDED` 并将关联权益 `REVOKED`，原因写入审计事件；外部平台退款自动同步仍待实现。
+- 退款有两条入口：运营手工退款，以及外部平台签名 Webhook。两者都把兑换码标记 `REFUNDED` 并把关联权益 `REVOKED`，同时记录 `refund_source`（`MANUAL` / `WEBHOOK`）、原因与时间；Webhook 使用 `REFUND_WEBHOOK_SECRET` 做 HMAC-SHA256 验签（含 300 秒时间窗），以 `event_id` 作为幂等键，未配置密钥时端点返回 `404 refund_webhook_disabled`。
 - 兑换码只保存 HMAC/哈希；密钥从环境变量或密钥管理系统注入。
-- MVP 记录商品创建、文件上传、兑换码签发、凭证状态变更、退款与下载开始事件；业务审计事件已绑定当前租户，并提供租户审计日志查询；外部平台退款自动同步仍待实现。
+- MVP 记录商品创建、文件上传、兑换码签发、凭证状态变更、退款、售后工单与下载事件；业务审计事件已绑定当前租户，并提供租户审计日志查询；Webhook 退款额外记录 `REFUND_WEBHOOK_APPLIED` 台账。
 - 运营登录支持可选的 TOTP 两步验证（SHA-1/6 位/30 秒，允许 ±1 窗口）；secret 使用由 `OPERATOR_TOKEN_KEY` 派生的 AES-GCM 密钥加密存储，另生成 10 个一次性恢复码（只存 SHA-256 哈希）。登录第一步返回 5 分钟 challenge token，第二步校验 TOTP 或恢复码后才创建会话。
 - 成员邀请与密码重置使用一次性 token（只存哈希，72 小时/2 小时有效），由运营者线下传递链接；接受后启用账号或重置密码并撤销旧会话。系统不发送邮件。
 - 每个 API 请求输出结构化访问日志（`request_id`、`method`、`path`、`route`、`status`、`duration_ms`、`ip`），响应头返回 `X-Request-Id`；健康检查不写访问日志。`/api/v1/meta` 公开版本、提交与环境信息。
 - `GET /metrics` 提供 Prometheus 文本指标（请求计数、in-flight、运行时长、构建信息）；公网部署应在反向代理限制访问。
 - 兑换、票据签发和上传有进程内按 IP 限流；超限返回 `429` 与 `Retry-After` 秒数。重启会清空计数，多实例需要共享限流方案。
-- 下载事件当前不记录 IP 或 User-Agent。
+- 下载事件记录权益、文件、结果、请求 ID 与下载追踪码（`marker`），但不记录 IP 或 User-Agent；追踪码由服务端 HMAC 派生，不包含票据 token，买家和运营可用于核对下载，不改变文件内容。
 - Compose 卷持久化数据；备份与恢复流程仍待实现。
 - `APP_ENV=production` 会拒绝仓库提供的示例密钥；管理员令牌、兑换 HMAC 和访问令牌密钥需分别生成并保管。
 
@@ -299,7 +313,11 @@ MVP 使用 `private-assets` Docker 卷，适合单实例功能验证。后续可
 | 数据库运营账号与可撤销会话 | 已实现；Passkey 与邮件通知待实现 |
 | 商品结构化资料与公开详情接口 | 已实现（亮点/授权/技术要求/支持期/更新策略） |
 | 更新策略快照与交付过滤 | 已实现（LIFETIME / TILL_DATE / CURRENT_ONLY） |
-| 手工退款与权益收回 | 已实现；外部平台退款自动同步待实现 |
+| 手工退款与权益收回 | 已实现；记录来源/原因/时间 |
+| 外部退款 Webhook | 已实现（HMAC 验签、`event_id` 幂等、未知单号留痕、按订单号收权） |
+| 售后工单 | 已实现（买家发起/回复，运营回复/改状态/优先级，审计留痕） |
+| 下载追踪与买家下载历史 | 已实现（追踪码 + 请求 ID，按租户/权益查询） |
+| 权益更新提示 | 已实现（交付响应列出权益范围内更新版本） |
 | 成员管理、改密与会话管理 | 已实现；MFA、邀请设密、全设备策略待完善 |
 | TOTP 两步验证与恢复码 | 已实现（可选启用，secret 加密存储） |
 | 一次性邀请与管理员重置密码 | 已实现；邮件发送与邀请备注待补 |

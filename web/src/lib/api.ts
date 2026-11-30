@@ -31,7 +31,7 @@ function apiURL(path: string) {
   return path
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
     response = await fetch(apiURL(path), init)
@@ -52,7 +52,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return payload as T
 }
 
-function withBearer(token: string): HeadersInit {
+export function withBearer(token: string): HeadersInit {
   return { Authorization: `Bearer ${token}` }
 }
 

@@ -61,19 +61,20 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *pgxpool.Pool, *testC
 		t.Fatalf("create test storage dir: %v", err)
 	}
 	cfg := config.Config{
-		Environment:        "development",
-		DatabaseURL:        databaseURL,
-		AdminUsername:      "admin",
-		AdminPassword:      "admin",
-		OperatorTokenKey:   []byte("integration-operator-token-key-0123456789"),
-		RedeemHMACKey:      []byte("integration-redeem-hmac-key-0123456789"),
-		AccessTokenKey:     []byte("integration-access-token-key-0123456789"),
-		StorageDir:         storageDir,
-		MaxUploadBytes:     1 << 20,
-		AllowedOrigins:     []string{"http://localhost"},
-		OperatorAPIPath:    "cp-7f3c",
-		DefaultTenantName:  "Integration Space",
-		DownloadTTLSeconds: 300,
+		Environment:         "development",
+		DatabaseURL:         databaseURL,
+		AdminUsername:       "admin",
+		AdminPassword:       "admin",
+		OperatorTokenKey:    []byte("integration-operator-token-key-0123456789"),
+		RedeemHMACKey:       []byte("integration-redeem-hmac-key-0123456789"),
+		AccessTokenKey:      []byte("integration-access-token-key-0123456789"),
+		RefundWebhookSecret: []byte("integration-refund-webhook-secret-0123456789"),
+		StorageDir:          storageDir,
+		MaxUploadBytes:      1 << 20,
+		AllowedOrigins:      []string{"http://localhost"},
+		OperatorAPIPath:     "cp-7f3c",
+		DefaultTenantName:   "Integration Space",
+		DownloadTTLSeconds:  300,
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	server := httptest.NewServer(New(pool, cfg, logger).Handler())
@@ -450,6 +451,10 @@ func cleanupIntegrationProduct(ctx context.Context, t *testing.T, pool *pgxpool.
 		return
 	}
 	statements := []string{
+		`DELETE FROM admin_events WHERE resource_type='support_ticket' AND resource_id IN (SELECT id FROM support_tickets WHERE product_id=$1)`,
+		`DELETE FROM support_ticket_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE product_id=$1)`,
+		`DELETE FROM support_tickets WHERE product_id=$1`,
+		`DELETE FROM refund_webhook_events WHERE order_ref IN (SELECT external_order_ref FROM redeem_codes WHERE product_id=$1 AND external_order_ref <> '')`,
 		`DELETE FROM download_events WHERE entitlement_id IN (SELECT id FROM entitlements WHERE product_id=$1) OR asset_id IN (SELECT id FROM assets WHERE product_id=$1)`,
 		`DELETE FROM download_tickets WHERE entitlement_id IN (SELECT id FROM entitlements WHERE product_id=$1)`,
 		`DELETE FROM admin_events WHERE resource_type='redeem_code' AND resource_id IN (SELECT id FROM redeem_codes WHERE product_id=$1)`,

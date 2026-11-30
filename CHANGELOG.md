@@ -2,6 +2,44 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.6.0] - 2026-11-30
+
+主题：可运营 · 可信交付（售后工单、外部退款 Webhook、下载追踪与更新提示）。
+
+### 售后工单
+
+- 买家在交付页使用 `access_token` 直接创建工单、查看对话并追加回复；类别 `DOWNLOAD` / `LICENSE` / `REFUND` / `OTHER`，主题 1–120 字符、正文 1–4000 字符；创建 5 次/小时/凭证、回复 20 次/小时/凭证。
+- 新增运营端点 `GET/POST/PATCH /api/v1/cp-7f3c/support/tickets[...]`，按状态筛选并返回 OPEN/PENDING/RESOLVED/CLOSED 计数；回复 `OPEN → PENDING`，买家回复 `RESOLVED → OPEN`，`CLOSED` 拒绝继续回复（`ticket_closed`）。
+- 新权限点 `support.read` / `support.manage`：OWNER/ADMIN/FULFILLMENT 可管理，EDITOR/ANALYST 只读；所有创建、回复与状态变更写入租户审计（`TICKET_CREATED` / `TICKET_REPLIED` / `TICKET_STATUS_CHANGED`）。
+
+### 外部退款 Webhook
+
+- 新增 `POST /api/v1/integrations/refunds`：`X-Nover-Signature: t=<unix>,v1=<hex>`（HMAC-SHA256 over `t.body`，±300 秒时间窗）、`X-Nover-Event-Id` 幂等；按 `order_ref` 将兑换码置 `REFUNDED`、权益置 `REVOKED`。
+- 新增 `REFUND_WEBHOOK_SECRET` 环境变量：为空时端点返回 404，长度不足 32 字符时拒绝启动；请求体 1 MB 上限、60 次/分钟/IP 限流。
+- `redeem_codes` 新增 `refund_source`（`MANUAL` / `WEBHOOK`）、`refund_reason`、`refunded_at`；新增 `refund_webhook_events` 台账（APPLIED/DUPLICATE/IGNORED/FAILED，保留原始载荷）；活动接口返回退款来源字段。
+
+### 下载追踪与更新提示
+
+- 下载票据与下载事件新增 `marker`（`NV` + 20 位小写十六进制 HMAC 派生，不包含票据 token）与 `request_id`；票据响应返回 `marker`，下载响应带 `X-Download-Marker`。
+- 新增买家 `GET /api/v1/delivery/downloads`（最近下载与追踪码）与运营 `GET /api/v1/cp-7f3c/downloads`（按 marker/权益筛选，`activity.read`）；交付页与用户端新增下载历史面板，控制台新增「下载追踪」视图。
+- 交付响应新增 `updates`：权益范围内可用的后续已发布版本（版本号、changelog、发布时间），用户端展示更新提示。
+
+### 数据库与迁移
+
+- 新增迁移 `0005_support_tickets.sql`、`0006_refund_webhook.sql`、`0007_download_traceability.sql`；全部向后兼容（新列可空或带默认值，旧数据无需回填）。
+- 迁移版本上限变为 `0007`；升级前建议备份数据库，启动 API 自动应用。
+
+### 测试与文档
+
+- 新增真实 PostgreSQL 集成测试：售后工单完整闭环（创建/回复/解决/重开/关闭/拒绝）、Webhook 验签与幂等、下载追踪；集成测试清理逻辑覆盖新表。
+- 版本号 `0.6.0`；README、API、架构、路线图、环境变量示例与 CHANGELOG 同步；新增 v0.6.0 审计。
+
+### 兼容性说明
+
+- 手工退款响应不变，但退款后活动条目新增 `refund_source` 等字段；客户端可忽略未知字段。
+- 交付响应新增 `updates`（始终为数组，无更新时为空数组）；票据响应新增 `marker`。
+- 未配置 `REFUND_WEBHOOK_SECRET` 时外部退款端点不存在（404），不影响既有兑换、交付与手工退款。
+
 ## [0.5.0] - 2026-11-19
 
 主题：可升级部署与测试体验。

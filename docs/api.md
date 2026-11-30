@@ -121,11 +121,14 @@ Prometheus 文本格式（`text/plain; version=0.0.4`），包含：
       "size_bytes": 123456,
       "sha256": "..."
     }
+  ],
+  "updates": [
+    { "release_id": "...", "version": "1.1.0", "changelog": "修复若干问题", "published_at": "..." }
   ]
 }
 ```
 
-只返回通用文件、权益起始版本及其之后满足更新策略的已发布版本；草稿版本永不出现在交付中。
+只返回通用文件、权益起始版本及其之后满足更新策略的已发布版本；草稿版本永不出现在交付中。`updates` 列出权益范围内、晚于起始版本的已发布版本（按发布时间倒序），没有时为空数组，不会省略字段。
 
 更新策略在兑换码签发时从商品快照，兑换后复制到权益：
 
@@ -140,14 +143,71 @@ Prometheus 文本格式（`text/plain; version=0.0.4`），包含：
 请求头同上。成功 `201`：
 
 ```json
-{ "url": "/api/v1/downloads/<short-lived-token>", "expires_at": "..." }
+{ "url": "/api/v1/downloads/<short-lived-token>", "marker": "NV3f9a2c1b0d4e5f6a7b8c", "expires_at": "..." }
 ```
 
-票据默认 5 分钟；每次签发计入权益的下载额度。错误：`delivery_auth_invalid`、`entitlement_expired`、`download_limit_reached`、`asset_not_found`。
+票据默认 5 分钟；每次签发计入权益的下载额度。`marker` 是买家侧可见的下载追踪码（`NV` + 20 位十六进制），由服务端从权益、文件与票据派生，不包含票据 token，也不可反推。错误：`delivery_auth_invalid`、`entitlement_expired`、`download_limit_reached`、`asset_not_found`。
 
 ### `GET /api/v1/downloads/{token}`
 
-返回文件流（`Content-Disposition: attachment`）。票据过期或权益失效返回 `410 download_link_expired`。
+返回文件流（`Content-Disposition: attachment`），成功响应头带 `X-Download-Marker`（与票据 `marker` 一致）。票据过期或权益失效返回 `410 download_link_expired`。
+
+### `GET /api/v1/delivery/downloads`
+
+请求头同上。返回该权益最近的下载记录（`limit` 1–50，默认 20）：
+
+```json
+{
+  "items": [
+    {
+      "id": "...",
+      "marker": "NV3f9a2c1b0d4e5f6a7b8c",
+      "file_name": "source.zip",
+      "release_version": "1.0.0",
+      "result": "STARTED",
+      "created_at": "..."
+    }
+  ],
+  "total": 1
+}
+```
+
+`result` 为 `STARTED`（已开始下载）或 `FAILED`（文件读取失败等）。只返回当前凭证对应的权益；参数非法返回 `400 invalid_pagination`，凭证无效返回 `401 delivery_auth_required` / `delivery_auth_invalid`。
+
+### 外部退款 Webhook
+
+`POST /api/v1/integrations/refunds`（公开，无运营会话；需要配置 `REFUND_WEBHOOK_SECRET`）
+
+外部平台（实际收款方）在退款后调用该端点，NOVER 按外部订单号自动收权：
+
+```text
+X-Nover-Signature: t=<unix 秒>,v1=<hex>
+X-Nover-Event-Id: <event_id>
+```
+
+签名 = `hex(HMAC-SHA256(secret, "<t>" + "." + <原始请求体>))`，常量时间比较；时间戳与当前时间相差超过 300 秒拒绝。请求体：
+
+```json
+{
+  "event_id": "evt_...",
+  "type": "order.refunded",
+  "order_ref": "ORDER-123",
+  "tenant_slug": "optional",
+  "reason": "optional, <=300 字符"
+}
+```
+
+响应：
+
+| 状态 | 响应 | 含义 |
+| --- | --- | --- |
+| `202` | `{"status":"applied","refunded_codes":2}` | 已按 `external_order_ref` 收权 |
+| `202` | `{"status":"ignored","refunded_codes":0}` | 重复投递已记录、无匹配单号或未知 `tenant_slug` |
+| `200` | `{"status":"duplicate"}` | 同一 `event_id` 重放，未改任何数据 |
+
+错误码：`invalid_webhook_payload`（400）、`invalid_signature` / `webhook_timestamp_invalid`（401）、`refund_webhook_disabled`（404，未配置 secret）、`rate_limited`（429，60 次/分钟/IP）。
+
+收权语义与手工退款一致：兑换码置 `REFUNDED`，写入 `refund_source='WEBHOOK'`、`refund_reason`、`refunded_at`，关联权益置 `REVOKED`，并写租户审计 `REFUND_WEBHOOK_APPLIED`。幂等由 `refund_webhook_events.event_id` 唯一约束保证；租户从不来自客户端授权，`tenant_slug` 只用于收窄匹配。手工退款写入 `refund_source='MANUAL'`。
 
 ## 5. 运营控制台 API
 
@@ -217,9 +277,32 @@ curl -s -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login/mfa \
 | --- | --- | --- | --- |
 | `POST` | `/products/{id}/codes` | `code.issue` | 批量签发，明文仅本次响应返回；同时快照商品更新策略 |
 | `POST` | `/codes/{codeID}/action` | `code.manage` | `SUSPEND` / `RESUME` / `REVOKE` / `REFUND`（可带 `reason`） |
-| `GET` | `/activity` | `activity.read` | 最近兑换与下载活动 |
+| `GET` | `/activity` | `activity.read` | 最近兑换与下载活动，含退款来源 |
+| `GET` | `/downloads?marker=&entitlement_id=&limit=&offset=` | `activity.read` | 租户内下载事件追踪（按追踪码/权益精确匹配） |
 
-退款：`{"action":"REFUND","reason":"可选，≤300 字符"}`。成功返回 `{"status":"REFUNDED"}`，关联权益转为 `REVOKED`；已退款/已撤销/已过期返回 `409 code_not_refundable`。退款动作与原因写入审计事件。
+退款：`{"action":"REFUND","reason":"可选，≤300 字符"}`。成功返回 `{"status":"REFUNDED"}`，关联权益转为 `REVOKED`；已退款/已撤销/已过期返回 `409 code_not_refundable`。退款动作与原因写入审计事件，兑换码同时记录 `refund_source='MANUAL'`、`refund_reason` 与 `refunded_at`；外部 Webhook 退款记录 `refund_source='WEBHOOK'`。
+
+`GET /activity` 支持分页，条目同时返回 `refund_source`、`refund_reason`、`refunded_at`。
+
+`GET /downloads` 的 `marker` 为买家交付页展示的追踪码（大小写与空格会自动归一化），`entitlement_id` 为权益 ID；两者都是精确匹配，最多 64 字符。响应：
+
+```json
+{
+  "items": [
+    {
+      "id": "...", "marker": "NV3f9a2c1b0d4e5f6a7b8c", "file_name": "source.zip",
+      "release_version": "1.0.0", "result": "STARTED", "created_at": "...",
+      "entitlement_id": "...", "asset_id": "...", "request_id": "..."
+    }
+  ],
+  "total": 1,
+  "limit": 50,
+  "offset": 0,
+  "has_more": false
+}
+```
+
+过滤值超长返回 `400 invalid_download_filter`；分页非法返回 `400 invalid_pagination`。
 
 `GET /activity` 支持分页：
 
@@ -331,6 +414,39 @@ GET /api/v1/cp-7f3c/system/status
 
 `pending > 0` 表示需要执行迁移（`nover-migrate -apply` 或重启 API）。迁移 CLI 与升级流程见[升级指南](upgrade.md)。
 
+### 5.5 售后工单
+
+买家在交付页使用 `Authorization: Bearer <access_token>` 直接发起工单；租户、商品与权益全部由凭证推导，客户端不能指定。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/support/tickets` | `{category, subject, message}`；`category` 为 `DOWNLOAD` / `LICENSE` / `REFUND` / `OTHER`；主题 1–120 字符、正文 1–4000 字符；限流 5 次/小时/凭证 |
+| `GET` | `/api/v1/support/tickets` | 当前权益的工单列表（最多 20 条，按最近活动排序） |
+| `GET` | `/api/v1/support/tickets/{ticketID}` | `{ticket, messages}`；跨权益/跨租户统一 `404 ticket_not_found` |
+| `POST` | `/api/v1/support/tickets/{ticketID}/messages` | `{message}`；已解决工单会被重新打开为 `OPEN`，已关闭工单返回 `409 ticket_closed`；限流 20 次/小时/凭证 |
+
+运营侧：
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/support/tickets?status=&limit=&offset=` | `support.read` | 租户工单分页 + `counts`（OPEN/PENDING/RESOLVED/CLOSED） |
+| `GET` | `/support/tickets/{ticketID}` | `support.read` | 工单详情与消息时间线 |
+| `POST` | `/support/tickets/{ticketID}/messages` | `support.manage` | 运营回复；`OPEN` 自动转为 `PENDING` |
+| `PATCH` | `/support/tickets/{ticketID}` | `support.manage` | `{status?, priority?}`；状态 `OPEN/PENDING/RESOLVED/CLOSED`，优先级 `LOW/NORMAL/HIGH` |
+
+工单响应：
+
+```json
+{
+  "id": "...", "product_id": "...", "product_name": "...", "entitlement_id": "...",
+  "category": "DOWNLOAD", "subject": "...", "status": "OPEN", "priority": "NORMAL",
+  "buyer_label": "权益 ···A1B2", "message_count": 2, "last_message_preview": "...",
+  "last_message_at": "...", "created_at": "...", "updated_at": "..."
+}
+```
+
+消息响应：`{id, author_kind:"BUYER"|"OPERATOR", author_label, body, created_at}`。`buyer_label` 只包含权益 ID 后缀，不存邮箱或订单信息。创建、回复与状态变更写入租户审计：`TICKET_CREATED`、`TICKET_REPLIED`、`TICKET_STATUS_CHANGED`（`resource_type='support_ticket'`）。
+
 ## 6. 状态与错误码
 
 | 类别 | 值 |
@@ -340,10 +456,11 @@ GET /api/v1/cp-7f3c/system/status
 | 兑换码状态 | `ASSIGNED` / `REDEEMED` / `SUSPENDED` / `REFUNDED` / `REVOKED` / `EXPIRED` |
 | 权益状态 | `ACTIVE` / `SUSPENDED` / `REVOKED` / `EXPIRED` |
 | 注册申请 | `PENDING` / `REVIEWING` / `APPROVED` / `REJECTED` |
+| 售后工单 | `OPEN` / `PENDING` / `RESOLVED` / `CLOSED`（优先级 `LOW` / `NORMAL` / `HIGH`） |
 
-高频错误码：`operator_auth_required`、`operator_permission_required`、`rate_limited`、`invalid_code_format`、`code_expired`、`code_not_refundable`、`release_in_use`、`asset_immutable`、`delivery_asset_required`、`download_limit_reached`、`invalid_pagination`、`invalid_member`、`member_exists`、`member_not_found`、`member_self_forbidden`、`member_owner_protected`、`invalid_password`、`invalid_current_password`、`session_not_found`、`invalid_audit_filter`、`invalid_invitation`、`invitation_expired`、`invitation_used`、`invalid_mfa_code`、`mfa_challenge_invalid`、`mfa_already_enabled`、`mfa_setup_required`、`mfa_not_enabled`。
+高频错误码：`operator_auth_required`、`operator_permission_required`、`rate_limited`、`invalid_code_format`、`code_expired`、`code_not_refundable`、`release_in_use`、`asset_immutable`、`delivery_asset_required`、`download_limit_reached`、`invalid_pagination`、`invalid_member`、`member_exists`、`member_not_found`、`member_self_forbidden`、`member_owner_protected`、`invalid_password`、`invalid_current_password`、`session_not_found`、`invalid_audit_filter`、`invalid_invitation`、`invitation_expired`、`invitation_used`、`invalid_mfa_code`、`mfa_challenge_invalid`、`mfa_already_enabled`、`mfa_setup_required`、`mfa_not_enabled`、`invalid_download_filter`、`invalid_webhook_payload`、`invalid_signature`、`webhook_timestamp_invalid`、`refund_webhook_disabled`。
 
-权限点：`product.read`、`product.write`、`product.publish`、`fulfillment.write`、`code.issue`、`code.manage`、`activity.read`、`member.read`、`member.manage`、`audit.read`、`application.read`、`application.review`、`settings.read`、`settings.manage`。OWNER 与 ADMIN 拥有成员管理与审计日志权限；其他租户角色不具备。
+权限点：`product.read`、`product.write`、`product.publish`、`fulfillment.write`、`code.issue`、`code.manage`、`activity.read`、`member.read`、`member.manage`、`audit.read`、`application.read`、`application.review`、`settings.read`、`settings.manage`、`support.read`、`support.manage`。OWNER 与 ADMIN 拥有成员管理与审计日志权限；售后工单对 OWNER / ADMIN / FULFILLMENT 开放回复与状态管理，EDITOR 与 ANALYST 只读。
 
 ## 7. 集成建议
 

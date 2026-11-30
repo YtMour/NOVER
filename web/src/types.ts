@@ -42,6 +42,14 @@ export type Asset = {
   sha256: string
 }
 
+/** 权益可见的新版本（GET /api/v1/delivery 的 updates，按发布时间倒序）。 */
+export type DeliveryUpdate = {
+  release_id: string
+  version: string
+  changelog: string
+  published_at: string
+}
+
 export type Delivery = {
   entitlement_id: string
   valid_until: string
@@ -53,7 +61,21 @@ export type Delivery = {
   update_until?: string | null
   product: Product
   assets: Asset[]
+  // v0.6.0 起交付接口总会返回该数组（没有更新时为空数组）；旧后端不返回时按空处理。
+  updates?: DeliveryUpdate[]
 }
+
+/** 一次下载的追踪记录（GET /api/v1/delivery/downloads）。 */
+export type DownloadRecord = {
+  id: string
+  marker: string
+  file_name: string
+  release_version: string
+  result: string
+  created_at: string
+}
+
+export type DownloadHistory = { items: DownloadRecord[]; total: number }
 
 export type ProductList = { items: Product[]; space_name?: string }
 export type RedeemResponse = { access_token: string; product_id: string }

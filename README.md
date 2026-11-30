@@ -79,11 +79,12 @@ ReactBits 是可复制组件参考集合，不是本项目依赖的运行时包�
 - [2026-11-19 v0.3.0 审计](docs/audit-2026-11-19-v0.3.0.md)：商品资料、退款、成员、账户安全与审计
 - [2026-11-19 v0.4.0 审计](docs/audit-2026-11-19-v0.4.0.md)：MFA、邀请、重置、指标与体验打磨
 - [2026-11-19 v0.5.0 审计](docs/audit-2026-11-19-v0.5.0.md)：本地升级、迁移状态、集成测试与验证体验
+- [2026-11-30 v0.6.0 审计](docs/audit-2026-11-30-v0.6.0.md)：售后工单、外部退款 Webhook、下载追踪与更新提示
 - [CHANGELOG](CHANGELOG.md)：版本变更记录
 
 ## 当前状态
 
-MVP 已包含 Go API、两个独立 React 前端、PostgreSQL schema 和 Docker Compose。`web/` 只包含公开商品、兑换、交付与加入申请；`console/` 是独立的运营控制台构建，包含数据总览、商品创建、兑换码管理、成员申请、成员与权限和部署设置。两端使用不同端口、静态镜像、应用壳层、主题状态和 API 客户端。商品创建采用“内容与实时预览 → 效果图片 → 版本草稿 → 版本文件 → 商品/版本发布”的连续流程，详细介绍支持 Markdown，并可在保存草稿后直接粘贴剪贴板图片。交付文件绑定具体 SemVer 版本；兑换码绑定一个已发布起始版本，权益在有效期内可访问该版本及后续发布版本。买家交付页按版本分组文件并提示可用更新；已被兑换码引用的基础版本不能撤回。运营登录使用数据库密码哈希、服务端可撤销会话和后端权限点。公开申请会创建只读待审账号和独立租户，通过审核后激活 OWNER 商品权限；MFA、密码重置和更完整的 SaaS 隔离按 [SaaS 设计](docs/admin-saas-design.md) 分阶段实现。
+MVP 已包含 Go API、两个独立 React 前端、PostgreSQL schema 和 Docker Compose。`web/` 只包含公开商品、兑换、交付、售后工单与加入申请；`console/` 是独立的运营控制台构建，包含数据总览、商品创建、兑换码管理、下载追踪、售后工单、成员申请、成员与权限和部署设置。两端使用不同端口、静态镜像、应用壳层、主题状态和 API 客户端。商品创建采用“内容与实时预览 → 效果图片 → 版本草稿 → 版本文件 → 商品/版本发布”的连续流程，详细介绍支持 Markdown，并可在保存草稿后直接粘贴剪贴板图片。交付文件绑定具体 SemVer 版本；兑换码绑定一个已发布起始版本，权益在有效期内可访问该版本及后续发布版本。买家交付页按版本分组文件并提示可用更新；已被兑换码引用的基础版本不能撤回。运营登录使用数据库密码哈希、服务端可撤销会话和后端权限点。公开申请会创建只读待审账号和独立租户，通过审核后激活 OWNER 商品权限；MFA、密码重置和更完整的 SaaS 隔离按 [SaaS 设计](docs/admin-saas-design.md) 分阶段实现。
 
 2026-11-19 发布 v0.2.0：数据库结构改为版本化迁移（自动识别历史安装、校验和防篡改），新增维护清理命令与 Compose `ops` profile、结构化请求日志、`/api/v1/meta` 构建信息、429 `Retry-After`、活动分页、交付下载额度字段；双端补齐可访问性基线与深链、目录搜索、额度与有效期展示；新增 CI、跨平台 QA 脚本、一键验证脚本、开发/运维/API 文档与智能体指南。生产化缺口（RLS、MFA、对象存储、备份恢复、指标告警）仍按路线图推进。
 
@@ -92,6 +93,8 @@ MVP 已包含 Go API、两个独立 React 前端、PostgreSQL schema 和 Docker 
 2026-11-19 发布 v0.4.0：运营账号新增可选 TOTP 两步验证与 10 个一次性恢复码；成员入职改为一次性邀请链接设密，管理员可为成员生成一次性密码重置链接（均线下传递，token 只存哈希）；新增 `/metrics` Prometheus 指标、备份/恢复脚本与设计系统文档。前端完成视觉与体验打磨：商品图光箱、骨架屏、Toast、空状态、控制台两步登录/MFA 设置/邀请接受页，以及移动端与可访问性改进。
 
 2026-11-19 发布 v0.5.0：新增 `nover-migrate` 迁移 CLI（status/apply/json）与 Compose `ops` migrate 服务；控制台“部署设置 → 系统状态”展示版本、迁移 applied/pending/latest、数据库延迟与存储可写性；新增本地升级/回滚脚本 `scripts/ops/upgrade.ps1`（自动备份、镜像记录、就绪等待与摘要）；Compose 为 web/console 增加健康检查与 API 就绪依赖；验证脚本支持 JSON 报告与真实数据库集成测试，CI 新增 PostgreSQL 集成测试 job；用户端/控制台显示版本号并补齐升级体验。
+
+2026-11-30 发布 v0.6.0「可运营 · 可信交付」：买家可在交付页直接发起售后工单并查看对话，运营在控制台「售后工单」按状态筛选、回复和调整优先级；外部平台退款可通过 HMAC 签名的 `POST /api/v1/integrations/refunds` Webhook 自动收权，与手工退款共用 `MANUAL` / `WEBHOOK` 来源与幂等台账；交付下载新增追踪码（`X-Download-Marker`）、买家下载历史与运营「下载追踪」视图，并在交付页列出权益范围内的版本更新。
 
 ## 本地运行
 
@@ -195,6 +198,9 @@ $env:TEST_STORAGE_DIR = "D:\NOVER\tmp\integration-storage"
 | `POST` | `/api/v1/cp-7f3c/members/{id}/password-reset` | 为成员生成一次性密码重置链接 |
 | `GET` | `/api/v1/cp-7f3c/products` | 运营控制台商品列表 |
 | `GET` | `/api/v1/cp-7f3c/activity` | 最近兑换、权益和下载活动，支持 `limit`/`offset` 分页 |
+| `GET` | `/api/v1/cp-7f3c/downloads` | 下载追踪（按 marker/权益筛选，需 `activity.read`） |
+| `GET` | `/api/v1/cp-7f3c/support/tickets` | 租户售后工单分页与状态计数（需 `support.read`） |
+| `GET/PATCH` | `/api/v1/cp-7f3c/support/tickets/{id}` | 工单详情、运营回复与状态/优先级更新（回复/更新需 `support.manage`） |
 | `GET/POST` | `/api/v1/cp-7f3c/applications[...]` | 查看与审核加入申请 |
 | `GET/PUT` | `/api/v1/cp-7f3c/settings` | 保存部署拓扑和路由规划 |
 | `GET` | `/api/v1/cp-7f3c/system/status` | 版本、迁移状态、数据库延迟与存储健康 |
@@ -209,9 +215,12 @@ $env:TEST_STORAGE_DIR = "D:\NOVER\tmp\integration-storage"
 | `POST` | `/api/v1/cp-7f3c/products/{id}/codes` | 签发绑定当前商品与已发布起始版本的兑换码 |
 | `POST` | `/api/v1/cp-7f3c/codes/{id}/action` | 暂停、恢复、撤销或退款兑换凭证 |
 | `POST` | `/api/v1/redeem` | 兑换并取得交付凭证 |
-| `GET` | `/api/v1/delivery` | 获取商品、文件清单与下载额度信息 |
+| `GET` | `/api/v1/delivery` | 获取商品、文件清单、更新提示与下载额度信息 |
+| `GET` | `/api/v1/delivery/downloads` | 当前权益的下载历史与追踪码 |
 | `POST` | `/api/v1/assets/{id}/ticket` | 签发 5 分钟下载票据 |
 | `GET` | `/api/v1/downloads/{ticket}` | 下载私有文件 |
+| `POST/GET` | `/api/v1/support/tickets[...]` | 买家创建/查看/回复售后工单（交付凭证鉴权） |
+| `POST` | `/api/v1/integrations/refunds` | 外部平台退款 Webhook（`REFUND_WEBHOOK_SECRET` 签名，未配置时 404） |
 
 运营 API 使用登录返回的 `Authorization: Bearer <operator-session>`；会话同时绑定数据库用户、成员关系与租户，退出会在服务端撤销。开发环境首次启动会把 `admin/admin` 初始化为默认空间的 `OWNER + PLATFORM_OWNER`；生产环境必须替换引导凭证和 `OPERATOR_TOKEN_KEY`，并启用 HTTPS、MFA 与密钥轮换。
 

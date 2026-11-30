@@ -189,7 +189,7 @@ docker compose --profile ops run --rm migrate -apply       # 应用待执行迁�
 - [docs/design-system.md](docs/design-system.md)：视觉设计系统与 UX/可访问性规范
 - [docs/admin-saas-design.md](docs/admin-saas-design.md)：控制台与 SaaS 设计
 - [docs/roadmap.md](docs/roadmap.md)：迭代路线
-- [docs/audit-split.md](docs/audit-split.md)、[docs/audit-2026-11-11.md](docs/audit-2026-11-11.md)、[docs/audit-2026-11-19.md](docs/audit-2026-11-19.md)、[docs/audit-2026-11-19-v0.3.0.md](docs/audit-2026-11-19-v0.3.0.md)、[docs/audit-2026-11-19-v0.4.0.md](docs/audit-2026-11-19-v0.4.0.md)、[docs/audit-2026-11-19-v0.5.0.md](docs/audit-2026-11-19-v0.5.0.md)：验收与审计证据
+- [docs/audit-split.md](docs/audit-split.md)、[docs/audit-2026-11-19.md](docs/audit-2026-11-19.md)、[docs/audit-2026-11-19-v0.3.0.md](docs/audit-2026-11-19-v0.3.0.md)、[docs/audit-2026-11-19-v0.4.0.md](docs/audit-2026-11-19-v0.4.0.md)、[docs/audit-2026-11-19-v0.5.0.md](docs/audit-2026-11-19-v0.5.0.md)、[docs/audit-2026-11-30-v0.6.0.md](docs/audit-2026-11-30-v0.6.0.md)：验收与审计证据
 - [CHANGELOG.md](CHANGELOG.md)：版本变更记录
 
 ## 12. 工作方式

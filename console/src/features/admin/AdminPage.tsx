@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ClipboardEvent, type FormEvent } from 'react'
-import { AlertTriangle, Archive, Ban, BarChart3, Building2, Check, Clock3, Copy, Database, Eye, FileUp, GitBranch, HandCoins, HardDrive, ImagePlus, KeyRound, LayoutDashboard, LockKeyhole, PackagePlus, Pause, Plus, RefreshCw, RotateCcw, Save, ScrollText, Send, ServerCog, Settings2, ShieldCheck, TicketCheck, Trash2, UserCheck, UserCog, UsersRound, X } from 'lucide-react'
+import { AlertTriangle, Archive, Ban, BarChart3, Building2, Check, Clock3, Copy, Database, Download, Eye, FileUp, GitBranch, HandCoins, HardDrive, ImagePlus, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, PackagePlus, Pause, Plus, RefreshCw, RotateCcw, Save, ScrollText, Send, ServerCog, Settings2, ShieldCheck, TicketCheck, Trash2, UserCheck, UserCog, UsersRound, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, createProduct, createProductRelease, deleteDraftAsset, deleteProductImage, issueCodes, loadActivity, loadJoinApplications, loadOperatorSession, loadPlatformSettings, loadProductAssets, loadProductImageBlob, loadProductImages, loadProductReleases, loadProducts, loadSystemStatus, operatorLogin, operatorLoginMfa, reviewJoinApplication, revokeOperatorSession, savePlatformSettings, updateCodeAction, updateProduct, updateProductReleaseStatus, updateProductStatus, uploadAsset, uploadProductImage } from '../../lib/api'
 import { StatusMessage } from '../../components/StatusMessage'
@@ -10,16 +10,20 @@ import type { AdminActivity, AdminActivitySummary, CodeAction, JoinApplication, 
 import { AccountView } from './AccountView'
 import { AuditView } from './AuditView'
 import { MembersAdminView } from './MembersAdminView'
+import { DownloadTraceView } from '../downloads/DownloadTraceView'
+import { SupportView } from '../support/SupportView'
 import { applicationStatusLabel, productStatusLabel, roleLabel } from './labels'
 import { describeError } from '../../lib/errors'
 
-const ADMIN_VIEWS = ['overview', 'products', 'codes', 'applications', 'members', 'settings', 'account', 'audit'] as const
+const ADMIN_VIEWS = ['overview', 'products', 'codes', 'downloads', 'support', 'applications', 'members', 'settings', 'account', 'audit'] as const
 type AdminView = (typeof ADMIN_VIEWS)[number]
 
 const ADMIN_VIEW_TITLES: Record<AdminView, string> = {
   overview: '数据总览',
   products: '商品创建',
   codes: '兑换码管理',
+  downloads: '下载追踪',
+  support: '售后工单',
   applications: '成员申请',
   members: '成员与权限',
   settings: '部署设置',
@@ -265,6 +269,8 @@ export function AdminPage() {
         <button className={view === 'overview' ? 'is-active' : ''} aria-current={view === 'overview' ? 'page' : undefined} onClick={() => navigateView('overview')}><LayoutDashboard size={16} aria-hidden="true" />数据总览</button>
         {hasPermission('product.write') && <button className={view === 'products' ? 'is-active' : ''} aria-current={view === 'products' ? 'page' : undefined} onClick={() => navigateView('products')}><PackagePlus size={16} aria-hidden="true" />商品创建</button>}
         {hasPermission('code.issue') && <button className={view === 'codes' ? 'is-active' : ''} aria-current={view === 'codes' ? 'page' : undefined} onClick={() => navigateView('codes')}><TicketCheck size={16} aria-hidden="true" />兑换码管理</button>}
+        {hasPermission('activity.read') && <button className={view === 'downloads' ? 'is-active' : ''} aria-current={view === 'downloads' ? 'page' : undefined} onClick={() => navigateView('downloads')}><Download size={16} aria-hidden="true" />下载追踪</button>}
+        {hasPermission('support.read') && <button className={view === 'support' ? 'is-active' : ''} aria-current={view === 'support' ? 'page' : undefined} onClick={() => navigateView('support')}><LifeBuoy size={16} aria-hidden="true" />售后工单</button>}
         <span className="admin-nav-label">组织</span>
         {hasPermission('application.read') && <button className={view === 'applications' ? 'is-active' : ''} aria-current={view === 'applications' ? 'page' : undefined} onClick={() => navigateView('applications')}><UsersRound size={16} aria-hidden="true" />成员申请</button>}
         {hasPermission('member.read') && <button className={view === 'members' ? 'is-active' : ''} aria-current={view === 'members' ? 'page' : undefined} onClick={() => navigateView('members')}><ShieldCheck size={16} aria-hidden="true" />成员与权限</button>}
@@ -346,6 +352,8 @@ export function AdminPage() {
         ) : <div className="empty-state">签发兑换码后，记录会显示在这里。</div>}
       </section></div>}
       {view === 'applications' && <ApplicationsView token={adminToken} canReview={hasPermission('application.review')} />}
+      {view === 'downloads' && (hasPermission('activity.read') ? <DownloadTraceView token={adminToken} /> : <PermissionNotice title="下载追踪" description="当前角色没有活动读取权限（activity.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
+      {view === 'support' && (hasPermission('support.read') ? <SupportView token={adminToken} canManage={hasPermission('support.manage')} /> : <PermissionNotice title="售后工单" description="当前角色没有工单读取权限（support.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
       {view === 'members' && (hasPermission('member.read') ? <MembersAdminView token={adminToken} session={session.data!} canManage={hasPermission('member.manage')} /> : <PermissionNotice title="成员与权限" description="当前角色没有成员读取权限（member.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
       {view === 'settings' && <PlatformSettingsView token={adminToken} canManage={hasPermission('settings.manage')} />}
       {view === 'account' && <AccountView token={adminToken} />}
@@ -558,6 +566,12 @@ function ActivityRow({ item, token, canManage, onChanged, onError }: { item: Adm
       <div className="activity-product"><strong>{item.product_name}</strong><span>{item.external_order_ref ? `订单 ${item.external_order_ref}` : '未关联外部订单'}</span></div>
       <div className="activity-dates"><span>{item.redeemed_at ? `已兑换 ${new Date(item.redeemed_at).toLocaleDateString('zh-CN')}` : `兑换截止 ${new Date(item.code_expires_at).toLocaleDateString('zh-CN')}`}</span><span>{item.entitlement_until ? `权益至 ${new Date(item.entitlement_until).toLocaleDateString('zh-CN')}` : '尚未建立权益'}</span></div>
       <div className="activity-downloads"><strong>{item.downloads_issued}</strong><span>已签发下载票据</span><small>{item.download_events} 次文件请求</small></div>
+      <div className="activity-refund">
+        <span>退款来源</span>
+        {item.refund_source ? <strong>{item.refund_source === 'WEBHOOK' ? '外部同步' : '手工退款'}</strong> : <strong>未退款</strong>}
+        {item.refunded_at && <small>{new Date(item.refunded_at).toLocaleDateString('zh-CN')}</small>}
+        {item.refund_reason && <small title={item.refund_reason}>{item.refund_reason}</small>}
+      </div>
       <div className="activity-actions">
         {canManage && !terminal && <button className="icon-button icon-button--small activity-refund-button" title="退款并失效交付权益" aria-label="退款" disabled={mutation.isPending} onClick={refund}><HandCoins size={15} aria-hidden="true" /></button>}
         {!terminal && <button className="icon-button icon-button--small" title={suspended ? '恢复兑换/交付' : '暂停兑换/交付'} aria-label={suspended ? '恢复兑换/交付' : '暂停兑换/交付'} disabled={mutation.isPending} onClick={() => mutation.mutate({ action: suspended ? 'RESUME' : 'SUSPEND' })}>{suspended ? <RotateCcw size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}</button>}

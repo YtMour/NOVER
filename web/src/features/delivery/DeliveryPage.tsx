@@ -8,6 +8,8 @@ import { DeliverySkeleton } from '../../components/Skeleton'
 import { EmptyState } from '../../components/EmptyState'
 import { useToast } from '../../components/Toast'
 import { updatePolicyLabel } from '../../lib/productProfile'
+import { DeliveryTracePanel, DeliveryUpdatesNotice } from './DeliveryTracePanel'
+import { SupportPanel } from '../support/SupportPanel'
 import type { Asset } from '../../types'
 
 const DAY_MS = 86_400_000
@@ -130,6 +132,8 @@ export function DeliveryPage({ token, onLogout }: { token: string; onLogout: () 
         <div className="delivery-version-latest"><span>当前最新</span><strong>{latestVersion || '通用交付'}</strong>{hasUpdate && <small>有可用更新</small>}</div>
       </section>
 
+      <DeliveryUpdatesNotice updates={data.updates ?? []} />
+
       <div className="content-section-heading">
         <div>
           <span className="section-kicker">FILES & RESOURCES</span>
@@ -149,6 +153,8 @@ export function DeliveryPage({ token, onLogout }: { token: string; onLogout: () 
         </div>
       )}
       <div className="delivery-assurance"><ShieldCheck size={16} aria-hidden="true" /> 下载链接短时有效；需要重新下载时可再次生成。</div>
+      <DeliveryTracePanel token={token} />
+      <SupportPanel token={token} />
     </section>
   )
 }

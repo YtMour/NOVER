@@ -22,6 +22,9 @@ type activityItem struct {
 	EntitlementUntil *time.Time `json:"entitlement_until"`
 	DownloadsIssued  int        `json:"downloads_issued"`
 	DownloadEvents   int        `json:"download_events"`
+	RefundSource     string     `json:"refund_source"`
+	RefundReason     string     `json:"refund_reason"`
+	RefundedAt       *time.Time `json:"refunded_at"`
 }
 
 type activityProductSummary struct {
@@ -55,7 +58,8 @@ func (a *App) adminActivity(w http.ResponseWriter, r *http.Request) {
 		SELECT rc.id, p.id, p.name, rc.display_suffix, rc.status, rc.external_order_ref,
 		       rc.expires_at, rc.redeemed_at, e.valid_until,
 		       COALESCE(e.downloads_issued, 0),
-	       COALESCE((SELECT COUNT(*) FROM download_events de WHERE de.entitlement_id=e.id AND de.tenant_id=e.tenant_id), 0)
+	       COALESCE((SELECT COUNT(*) FROM download_events de WHERE de.entitlement_id=e.id AND de.tenant_id=e.tenant_id), 0),
+	       rc.refund_source, rc.refund_reason, rc.refunded_at
 	FROM redeem_codes rc
 	JOIN products p ON p.id=rc.product_id AND p.tenant_id=rc.tenant_id
 	LEFT JOIN entitlements e ON e.id=rc.entitlement_id AND e.tenant_id=rc.tenant_id
@@ -71,7 +75,7 @@ func (a *App) adminActivity(w http.ResponseWriter, r *http.Request) {
 	items := make([]activityItem, 0)
 	for rows.Next() {
 		var item activityItem
-		if err := rows.Scan(&item.CodeID, &item.ProductID, &item.ProductName, &item.CodeSuffix, &item.CodeStatus, &item.ExternalOrderRef, &item.CodeExpiresAt, &item.RedeemedAt, &item.EntitlementUntil, &item.DownloadsIssued, &item.DownloadEvents); err != nil {
+		if err := rows.Scan(&item.CodeID, &item.ProductID, &item.ProductName, &item.CodeSuffix, &item.CodeStatus, &item.ExternalOrderRef, &item.CodeExpiresAt, &item.RedeemedAt, &item.EntitlementUntil, &item.DownloadsIssued, &item.DownloadEvents, &item.RefundSource, &item.RefundReason, &item.RefundedAt); err != nil {
 			a.logError(r, "scan admin activity failed", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "Activity could not be loaded.")
 			return
@@ -208,6 +212,15 @@ func (a *App) updateCodeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		nextCodeStatus = "REFUNDED"
 		nextEntitlementStatus = "REVOKED"
+	}
+	// Manual refunds record their provenance on the code row so the console can
+	// distinguish an operator refund from an external webhook refund.
+	if input.Action == "REFUND" {
+		if err := markRefundProvenance(r.Context(), tx, chi.URLParam(r, "codeID"), tenantID, refundSourceManual, input.Reason); err != nil {
+			a.logError(r, "record manual refund provenance failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The code action could not be completed.")
+			return
+		}
 	}
 	if input.Action == "RESUME" && entitlementID != nil {
 		tag, err := tx.Exec(r.Context(), `UPDATE entitlements SET status='ACTIVE' WHERE id=$1 AND tenant_id=$2 AND status='SUSPENDED' AND valid_until>NOW()`, *entitlementID, tenantID)

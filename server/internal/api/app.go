@@ -55,6 +55,9 @@ func (a *App) Handler() http.Handler {
 		r.Post(operatorPath+"/login/mfa", a.operatorLoginMFA)
 		r.Post("/redeem", a.redeem)
 		r.Get("/delivery", a.delivery)
+		a.mountBuyerDownloadRoutes(r)
+		a.mountRefundWebhookRoutes(r)
+		a.mountBuyerSupportRoutes(r)
 		r.Post("/assets/{assetID}/ticket", a.createDownloadTicket)
 		r.Get("/downloads/{token}", a.download)
 		r.Route(operatorPath, func(r chi.Router) {
@@ -84,6 +87,8 @@ func (a *App) Handler() http.Handler {
 			r.With(a.requirePermission(permissionMemberManage)).Post("/members/{membershipID}/password-reset", a.createPasswordReset)
 			r.With(a.requirePermission(permissionProductRead)).Get("/products", a.listProducts)
 			r.With(a.requirePermission(permissionActivityRead)).Get("/activity", a.adminActivity)
+			a.mountOperatorDownloadRoutes(r)
+			a.mountOperatorSupportRoutes(r)
 			r.With(a.requirePermission(permissionProductWrite)).Post("/products", a.createProduct)
 			r.With(a.requirePermission(permissionProductWrite)).Put("/products/{productID}", a.updateProduct)
 			r.With(a.requirePermission(permissionProductPublish)).Post("/products/{productID}/status", a.updateProductStatus)

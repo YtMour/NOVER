@@ -1656,6 +1656,31 @@ p {
     font-weight: 620
 }
 
+.activity-refund {
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    display: flex
+}
+
+.activity-refund strong {
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #3a4349;
+    font-size: 10px;
+    font-weight: 620;
+    overflow: hidden
+}
+
+.activity-refund span,
+.activity-refund small {
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #818a8f;
+    font-size: 9px;
+    overflow: hidden
+}
+
 .activity-actions {
     justify-content: flex-end;
     gap: 5px;
@@ -2839,7 +2864,8 @@ p {
 [data-theme=dark] .policy-summary strong,
 [data-theme=dark] .activity-code code,
 [data-theme=dark] .activity-product strong,
-[data-theme=dark] .activity-downloads strong {
+[data-theme=dark] .activity-downloads strong,
+[data-theme=dark] .activity-refund strong {
     color: var(--ink)
 }
 
@@ -2851,7 +2877,9 @@ p {
 [data-theme=dark] .activity-product span,
 [data-theme=dark] .activity-dates span,
 [data-theme=dark] .activity-downloads span,
-[data-theme=dark] .activity-downloads small {
+[data-theme=dark] .activity-downloads small,
+[data-theme=dark] .activity-refund span,
+[data-theme=dark] .activity-refund small {
     color: #929da0
 }
 
@@ -3977,11 +4005,11 @@ p {
 }
 
 .activity-row {
-    grid-template-columns: 132px minmax(140px, 1.3fr) minmax(130px, 1fr) 110px minmax(62px, auto);
+    grid-template-columns: 132px minmax(140px, 1.3fr) minmax(130px, 1fr) 110px 96px minmax(62px, auto);
 }
 
 .code-activity-section .activity-row {
-    grid-template-columns: 120px minmax(120px, 1.2fr) minmax(120px, 1fr) 90px minmax(62px, auto);
+    grid-template-columns: 120px minmax(120px, 1.2fr) minmax(120px, 1fr) 90px 86px minmax(62px, auto);
 }
 
 .activity-refund-button:hover {
