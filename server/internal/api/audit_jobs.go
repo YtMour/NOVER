@@ -28,6 +28,10 @@ const (
 	// auditExportJobTTL is how long a finished file stays downloadable.
 	auditExportJobTTL = 24 * time.Hour
 
+	// auditExportJobMaxRows bounds one asynchronous export so a huge tenant
+	// cannot exhaust worker memory or disk in a single job.
+	auditExportJobMaxRows = 200000
+
 	// auditExportJobMaxAttempts is the row default, restated here so the insert
 	// does not depend on the column default.
 	auditExportJobMaxAttempts = 3
@@ -140,16 +144,20 @@ func auditExportJobGeneratedAt(expiresAt time.Time) time.Time {
 }
 
 // runAuditExportJob renders the export to disk and returns the stored result.
-// It intentionally does not cap rows: draining the >5000-row window is the
-// reason this job exists.
+// It deliberately allows more than the synchronous 5000-row cap, but still caps
+// one job at auditExportJobMaxRows so a pathological tenant cannot exhaust the
+// worker; one extra row is fetched to detect the overflow.
 func (a *App) runAuditExportJob(ctx context.Context, job backgroundJob) (json.RawMessage, error) {
 	filter, err := parseAuditExportJobPayload(job.Payload)
 	if err != nil {
 		return nil, fmt.Errorf("parse audit export payload: %w", err)
 	}
-	items, err := a.queryAuditExportItems(ctx, job.TenantID, filter, 0)
+	items, err := a.queryAuditExportItems(ctx, job.TenantID, filter, auditExportJobMaxRows+1)
 	if err != nil {
 		return nil, fmt.Errorf("query audit export events: %w", err)
+	}
+	if len(items) > auditExportJobMaxRows {
+		return nil, fmt.Errorf("export exceeds %d rows; narrow the from/to range", auditExportJobMaxRows)
 	}
 
 	var payload []byte
@@ -332,7 +340,12 @@ func (a *App) loadAuditExportJob(ctx context.Context, tenantID, jobID string) (b
 	if len(rawResult) > 0 {
 		var result auditExportJobResult
 		if err := json.Unmarshal(rawResult, &result); err != nil {
-			return record, fmt.Errorf("decode audit export result: %w", err)
+			// A corrupted result JSON must not make the status endpoint 500.
+			a.logger.Error("decode audit export result failed", "job_id", record.ID, "error", err)
+			record.Status = backgroundJobStatusFailed
+			message := "export result is unreadable"
+			record.LastError = &message
+			return record, nil
 		}
 		record.Result = &result
 	}

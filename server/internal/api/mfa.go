@@ -425,6 +425,13 @@ func recoveryCodeIndex(hashes []string, code string) int {
 }
 
 func recordOperatorAudit(r *http.Request, tx pgx.Tx, tenantID, action, resourceID string, metadata map[string]string) error {
+	return recordOperatorAuditResource(r, tx, tenantID, action, "operator_user", resourceID, metadata)
+}
+
+// recordOperatorAuditResource lets a feature tag the audited resource instead of
+// the default operator_user. Webhook lifecycle events use resource_type=webhook
+// so audit filters and exports do not report them as account changes.
+func recordOperatorAuditResource(r *http.Request, tx pgx.Tx, tenantID, action, resourceType, resourceID string, metadata map[string]string) error {
 	eventID, err := randomID()
 	if err != nil {
 		return err
@@ -433,7 +440,7 @@ func recordOperatorAudit(r *http.Request, tx pgx.Tx, tenantID, action, resourceI
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(r.Context(), `INSERT INTO admin_events (id, tenant_id, actor, action, resource_type, resource_id, metadata_json) VALUES ($1,$2,$3,$4,'operator_user',$5,$6::jsonb)`, eventID, tenantID, operatorActor(r), action, resourceID, string(payload))
+	_, err = tx.Exec(r.Context(), `INSERT INTO admin_events (id, tenant_id, actor, action, resource_type, resource_id, metadata_json) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)`, eventID, tenantID, operatorActor(r), action, resourceType, resourceID, string(payload))
 	return err
 }
 
@@ -444,6 +451,19 @@ func (a *App) recordOperatorAuditSimple(r *http.Request, tenantID, action, resou
 	}
 	defer tx.Rollback(r.Context())
 	if err := recordOperatorAudit(r, tx, tenantID, action, resourceID, map[string]string{"username": username}); err == nil {
+		_ = tx.Commit(r.Context())
+	}
+}
+
+// recordOperatorAuditTyped is the standalone-helper counterpart for features
+// whose resource is not an operator user (webhooks, deliveries, ...).
+func (a *App) recordOperatorAuditTyped(r *http.Request, tenantID, action, resourceType, resourceID, username string) {
+	tx, err := a.db.Begin(r.Context())
+	if err != nil {
+		return
+	}
+	defer tx.Rollback(r.Context())
+	if err := recordOperatorAuditResource(r, tx, tenantID, action, resourceType, resourceID, map[string]string{"username": username}); err == nil {
 		_ = tx.Commit(r.Context())
 	}
 }

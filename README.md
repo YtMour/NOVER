@@ -83,6 +83,7 @@ ReactBits 是可复制组件参考集合，不是本项目依赖的运行时包�
 - [2026-11-30 v0.7.0 审计](docs/audit-2026-11-30-v0.7.0.md)：工单附件与 SLA、站内通知中心、目录搜索与筛选
 - [2026-11-30 v0.8.0 审计](docs/audit-2026-11-30-v0.8.0.md)：上传内容校验、租户隔离矩阵、审计导出、强制 MFA 与令牌轮换
 - [2026-11-30 v0.9.0 审计](docs/audit-2026-11-30-v0.9.0.md)：出站 Webhook、异步任务与审计导出、可选 Redis 共享限流
+- [2026-12-01 v0.9.1 审计](docs/audit-2026-12-01-v0.9.1.md)：v0.9.0 审计缺陷修复、并发/压力与安全验证
 - [CHANGELOG](CHANGELOG.md)：版本变更记录
 
 ## 当前状态
@@ -154,7 +155,7 @@ npm run dev
 在仓库根目录一键验证（单元测试、静态检查、双端构建，默认再跑两套业务冒烟）：
 
 ```powershell
-# 完整验证（单元测试、静态检查、双端构建、四套业务冒烟）
+# 完整验证（单元测试、静态检查、双端构建、五套业务冒烟）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 
 # 输出 JSON 报告
@@ -176,7 +177,7 @@ $env:TEST_STORAGE_DIR = "D:\NOVER\tmp\integration-storage"
 .\scripts\qa\identity-mfa-invitation-smoke.ps1
 ```
 
-前三套分别验证版本发布幂等、文件保护、兑换与下载额度，待审只读、审核激活、商户目录、跨租户不可见，以及商品结构化资料与更新策略、退款、成员管理、改密/会话与审计日志；第四套验证一次性邀请设密、TOTP MFA 启用/两步登录/恢复码与管理员重置密码。四套结束后均清理测试记录与文件，`-KeepFixture` 可保留夹具。CI 配置见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
+前三套分别验证版本发布幂等、文件保护、兑换与下载额度，待审只读、审核激活、商户目录、跨租户不可见，以及商品结构化资料与更新策略、退款、成员管理、改密/会话与审计日志；第四套验证一次性邀请设密、TOTP MFA 启用/两步登录/恢复码与管理员重置密码；第五套验证 Webhook 增删/测试投递、异步审计导出（创建→轮询→下载）与 secret 不出现在列表。五套结束后均清理测试记录与文件，`-KeepFixture` 可保留夹具。CI 配置见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
 
 ## API 入口
 

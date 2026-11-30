@@ -35,6 +35,10 @@ const (
 	backgroundJobPollInterval = 2 * time.Second
 	backgroundJobRetryBase    = 30 * time.Second
 	backgroundJobRetryMax     = 10 * time.Minute
+
+	// backgroundJobLockLease is how long a RUNNING row is trusted before another
+	// worker may reclaim it (process crash recovery).
+	backgroundJobLockLease = "15 minutes"
 )
 
 // backgroundJob is one claimed row, with only the fields the executor needs.
@@ -72,7 +76,11 @@ func (a *App) RunJobWorker(ctx context.Context) {
 	}
 }
 
-// processNextBackgroundJob claims and executes at most one due PENDING job.
+// processNextBackgroundJob claims and executes at most one due job.
+//
+// A RUNNING row whose lock is older than backgroundJobLockLease is reclaimed:
+// without that, a process crash mid-job leaves the export stuck forever. Retries
+// still respect max_attempts through failBackgroundJob.
 //
 // It returns (false, nil) when the queue is empty. An execution failure is
 // recorded on the row (retry or FAILED) and reported as (true, nil): the worker
@@ -84,7 +92,8 @@ func (a *App) processNextBackgroundJob(ctx context.Context) (bool, error) {
 		WITH next AS (
 			SELECT id
 			FROM background_jobs
-			WHERE status = 'PENDING' AND run_at <= NOW()
+			WHERE (status = 'PENDING' AND run_at <= NOW())
+			   OR (status = 'RUNNING' AND locked_at < NOW() - $2::interval)
 			ORDER BY run_at, created_at
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
@@ -98,7 +107,7 @@ func (a *App) processNextBackgroundJob(ctx context.Context) (bool, error) {
 		FROM next
 		WHERE job.id = next.id
 		RETURNING job.id, job.tenant_id, job.kind, job.payload, job.attempts, job.max_attempts`,
-		backgroundJobWorkerID()).Scan(&job.ID, &job.TenantID, &job.Kind, &job.Payload, &job.Attempts, &job.MaxAttempts)
+		backgroundJobWorkerID(), backgroundJobLockLease).Scan(&job.ID, &job.TenantID, &job.Kind, &job.Payload, &job.Attempts, &job.MaxAttempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

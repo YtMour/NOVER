@@ -1,4 +1,4 @@
-﻿# NOVER QA 冒烟套件：依次运行两套业务冒烟脚本，任一失败时以非零退出码结束。
+﻿# NOVER QA 冒烟套件：依次运行业务冒烟脚本，任一失败时以非零退出码结束。
 #
 # 用法（仓库根目录）：
 #   .\scripts\qa\run-all.ps1
@@ -28,6 +28,10 @@ $suites = @(
   [pscustomobject]@{
     Name   = '可信身份（邀请/MFA/重置密码）'
     Script = (Join-Path $PSScriptRoot 'identity-mfa-invitation-smoke.ps1')
+  },
+  [pscustomobject]@{
+    Name   = 'Webhook 与异步审计导出'
+    Script = (Join-Path $PSScriptRoot 'webhook-audit-smoke.ps1')
   }
 )
 

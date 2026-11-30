@@ -442,8 +442,8 @@ GET  /api/v1/cp-7f3c/audit-exports/{id}/download
 
 - 状态 `PENDING → RUNNING → DONE | FAILED`；`download_url` 仅在 `DONE` 且未过期（24 小时）时出现。
 - 下载与同步导出的 CSV/JSON 语义一致，文件名 `audit-events-YYYYMMDD.csv|json`；过期、跨租户或不存在统一 `404 export_not_found`。
-- 任务由 API 进程内 worker 执行（`FOR UPDATE SKIP LOCKED`，单条领取，失败按 30s/1m/2m 退避，最多 3 次）。
-- 参数非法 `400 invalid_audit_export`，请求体非法 `400 invalid_json`。
+- 任务由 API 进程内 worker 执行（`FOR UPDATE SKIP LOCKED`，单条领取，失败按 30s/1m/2m 退避，最多 3 次）；`RUNNING` 超过 15 分钟视为崩溃并被重新领取。
+- 参数非法 `400 invalid_audit_export`，请求体非法 `400 invalid_json`；单任务上限 200000 行，超限任务置 `FAILED` 并提示缩小时间范围。结果 JSON 损坏时状态接口返回 `FAILED` + `last_error`，不返回 500。
 
 出站 Webhook（v0.9.0）：
 
@@ -454,9 +454,9 @@ POST /api/v1/cp-7f3c/webhooks
 ```
 
 - 事件白名单：`refund.applied`、`ticket.created`、`ticket.replied`；地址必须 `https`（`development` 环境允许 `http://localhost` / `127.0.0.1`）；每租户最多 10 个端点。
-- `PUT /webhooks/{id}` 全量更新；`POST /webhooks/{id}/rotate-secret` 轮换并一次性返回新 secret；`POST /webhooks/{id}/test` 同步测试并返回 `{ok,status_code,error?}`。
+- `PUT /webhooks/{id}` 全量更新；置 `enabled=false` 会同时把该端点 `PENDING` 投递置 `FAILED`（`last_error=endpoint disabled`），dispatcher 只领取启用端点。`POST /webhooks/{id}/rotate-secret` 轮换并一次性返回新 secret；`POST /webhooks/{id}/test` 同步测试并返回 `{ok,status_code,error?}`，非 2xx 时 `error` 为 `HTTP <code>`。
 - 投递请求头：`X-NOVER-Timestamp`、`X-NOVER-Event`、`X-NOVER-Delivery`、`X-NOVER-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`；body 为 `{id,event,created_at,data}`。
-- 失败重试 30s/2m/10m/1h/6h，第 5 次进入 `DEAD`；`POST /webhooks/deliveries/{id}/replay` 仅接受 `FAILED`/`DEAD`，重放后 `attempts=0`。
+- 失败重试 30s/2m/10m/1h/6h，第 5 次进入 `DEAD`；`POST /webhooks/deliveries/{id}/replay` 仅接受 `FAILED`/`DEAD`，重放后 `attempts=0`。dispatcher 以 `locked_at/locked_by` 租约（10 分钟）领取，多实例不会重复投递。
 - 错误码：`invalid_webhook`(400，含非法 URL/事件/状态)、`webhook_not_found`(404)、`webhook_limit_reached`(409)。
 - 新增权限 `webhook.read` / `webhook.manage`（租户 OWNER/ADMIN 与平台所有者）。
 

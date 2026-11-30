@@ -163,13 +163,13 @@ docker compose up -d
 - secret 只在创建/轮换时显示一次；库里是 AES-GCM 密文（与 MFA secret 同源密钥）。丢失必须轮换，不能找回。
 - 投递由 API 进程内的 dispatcher 每 5 秒执行，失败退避 30s/2m/10m/1h/6h，第 5 次进入 `DEAD`；`/webhooks/deliveries` 可按状态筛选并重放。
 - 接收端必须校验 `X-NOVER-Signature`（HMAC-SHA256，签名串 `timestamp.body`）与 `X-NOVER-Timestamp` 时钟偏差；建议按 `X-NOVER-Delivery` 幂等。
-- 多实例部署时各实例都会轮询，`FOR UPDATE SKIP LOCKED` 保证同一投递只被一个实例领取；无需额外开关。
+- 多实例部署时各实例都会轮询；dispatcher 在事务内 `FOR UPDATE OF d SKIP LOCKED` 领取并写入 `locked_at/locked_by`，HTTP 期间保持 10 分钟租约，因此同一投递只会发一次；worker 崩溃留下的过期租约会被其他实例回收。
 - 本版本不封禁私网地址（SSRF 未防护），只允许 `https`（开发环境允许 loopback `http`）；生产租户应只配置可信接收端。
 
 ## 8.2 后台任务与异步导出
 
-- `cmd/api` 启动时同时拉起任务 worker（2 秒轮询）与 Webhook dispatcher；任务表 `background_jobs` 用 `FOR UPDATE SKIP LOCKED` 原子领取，失败按 30s/1m/2m 退避，3 次后 `FAILED`。
-- 审计页「后台生成大导出」创建 `AUDIT_EXPORT` 任务，文件写入 `STORAGE_DIR/tenants/{tenant}/exports/`，24 小时过期；过期文件目前不会自动删除，需按磁盘占用手工清理（或等后续维护命令扩展）。
+- `cmd/api` 启动时同时拉起任务 worker（2 秒轮询）与 Webhook dispatcher；任务表 `background_jobs` 用 `FOR UPDATE SKIP LOCKED` 原子领取，失败按 30s/1m/2m 退避，3 次后 `FAILED`；`RUNNING` 超过 15 分钟视为进程崩溃并被重新领取。
+- 审计页「后台生成大导出」创建 `AUDIT_EXPORT` 任务，文件写入 `STORAGE_DIR/tenants/{tenant}/exports/`，24 小时过期；单任务上限 200000 行。过期文件由 `maintenance` 按孤儿文件规则（无数据库引用且超过 24 小时）清理，建议定期跑 dry-run 后 `-apply`。
 - 任务失败原因在控制台与 `GET /audit-exports/{id}` 的 `last_error` 中可见；重试由 worker 自动进行，不提供手工重试接口。
 - 单实例即可运行；多副本同时运行 worker 时由数据库领取保证不重复执行。
 

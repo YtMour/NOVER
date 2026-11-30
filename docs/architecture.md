@@ -222,6 +222,8 @@ v0.7.0 在工单上增加 SLA 快照（`first_response_due` 24h、`resolve_due` 
 
 v0.9.0 新增集成数据：出站 Webhook（`webhook_endpoints` 保存加密 secret、事件订阅与最近投递状态；`webhook_deliveries` 是带 PENDING/DELIVERED/FAILED/DEAD 状态与 `next_attempt_at` 的重试队列，业务事务内入队、dispatcher 用 `FOR UPDATE SKIP LOCKED` 领取）与后台任务（`background_jobs` 保存 kind/payload/attempts/result，worker 单条领取，当前 kind 为 `AUDIT_EXPORT`）。审计异步导出文件落 `STORAGE_DIR/tenants/{tenant}/exports/`，24 小时过期，数据库只存相对路径与元数据。`webhook.read` / `webhook.manage` 为租户 OWNER/ADMIN 新增权限。
 
+v0.9.1 增加投递租约（迁移 `0013_webhook_delivery_locks.sql`）：`webhook_deliveries.locked_at/locked_by` 由事务内领取写入，HTTP 投递期间保持；超过 10 分钟的租约视为 worker 崩溃并回收，停用端点会取消其 PENDING 投递。后台任务对 `RUNNING` 超过 15 分钟的行同样可重新领取；单个异步导出上限 200000 行。
+
 实际建表时需要加唯一约束：
 
 - `products.id`

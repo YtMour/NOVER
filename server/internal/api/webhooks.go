@@ -314,7 +314,7 @@ func (a *App) createWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
 		return
 	}
-	a.recordOperatorAuditSimple(r, identity.TenantID, "WEBHOOK_CREATED", item.ID, identity.Username)
+	a.recordOperatorAuditTyped(r, identity.TenantID, "WEBHOOK_CREATED", "webhook", item.ID, identity.Username)
 	writeJSON(w, http.StatusCreated, map[string]any{"webhook": item, "secret": secret})
 }
 
@@ -345,7 +345,12 @@ func (a *App) updateWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be updated.")
 		return
 	}
-	a.recordOperatorAuditSimple(r, identity.TenantID, "WEBHOOK_UPDATED", item.ID, identity.Username)
+	a.recordOperatorAuditTyped(r, identity.TenantID, "WEBHOOK_UPDATED", "webhook", item.ID, identity.Username)
+	if !item.Enabled {
+		// Disabling an endpoint stops queued deliveries too: otherwise an operator
+		// who disables a broken receiver would still see pending rows fire.
+		_, _ = a.db.Exec(r.Context(), `UPDATE webhook_deliveries SET status='FAILED', last_error='endpoint disabled', next_attempt_at=NOW(), locked_at=NULL, locked_by=NULL, updated_at=NOW() WHERE endpoint_id=$1 AND tenant_id=$2 AND status='PENDING'`, item.ID, identity.TenantID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"webhook": item})
 }
 
@@ -361,7 +366,7 @@ func (a *App) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "webhook_not_found", "Webhook endpoint was not found.")
 		return
 	}
-	a.recordOperatorAuditSimple(r, identity.TenantID, "WEBHOOK_DELETED", chi.URLParam(r, "webhookID"), identity.Username)
+	a.recordOperatorAuditTyped(r, identity.TenantID, "WEBHOOK_DELETED", "webhook", chi.URLParam(r, "webhookID"), identity.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "DELETED"})
 }
 
@@ -389,7 +394,7 @@ func (a *App) rotateWebhookSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "webhook_not_found", "Webhook endpoint was not found.")
 		return
 	}
-	a.recordOperatorAuditSimple(r, identity.TenantID, "WEBHOOK_SECRET_ROTATED", chi.URLParam(r, "webhookID"), identity.Username)
+	a.recordOperatorAuditTyped(r, identity.TenantID, "WEBHOOK_SECRET_ROTATED", "webhook", chi.URLParam(r, "webhookID"), identity.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"secret": secret})
 }
 
@@ -434,7 +439,12 @@ func (a *App) testWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "status_code": statusCode, "error": truncateWebhookError(err.Error())})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": statusCode >= 200 && statusCode <= 299, "status_code": statusCode})
+	ok := statusCode >= 200 && statusCode <= 299
+	response := map[string]any{"ok": ok, "status_code": statusCode}
+	if !ok {
+		response["error"] = fmt.Sprintf("HTTP %d", statusCode)
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (a *App) listWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
@@ -483,7 +493,7 @@ func (a *App) listWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) replayWebhookDelivery(w http.ResponseWriter, r *http.Request) {
 	identity, _ := operatorIdentityFromContext(r.Context())
-	tag, err := a.db.Exec(r.Context(), `UPDATE webhook_deliveries SET status='PENDING', attempts=0, next_attempt_at=NOW(), last_error='', updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND status IN ('FAILED','DEAD')`, chi.URLParam(r, "deliveryID"), identity.TenantID)
+	tag, err := a.db.Exec(r.Context(), `UPDATE webhook_deliveries SET status='PENDING', attempts=0, next_attempt_at=NOW(), last_error='', locked_at=NULL, locked_by=NULL, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND status IN ('FAILED','DEAD')`, chi.URLParam(r, "deliveryID"), identity.TenantID)
 	if err != nil {
 		a.logError(r, "replay webhook delivery failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The delivery could not be replayed.")
@@ -493,11 +503,16 @@ func (a *App) replayWebhookDelivery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "webhook_not_found", "A failed or dead delivery with that id was not found.")
 		return
 	}
-	a.recordOperatorAuditSimple(r, identity.TenantID, "WEBHOOK_DELIVERY_REPLAYED", chi.URLParam(r, "deliveryID"), identity.Username)
+	a.recordOperatorAuditTyped(r, identity.TenantID, "WEBHOOK_DELIVERY_REPLAYED", "webhook_delivery", chi.URLParam(r, "deliveryID"), identity.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "PENDING"})
 }
 
 // --- dispatcher -------------------------------------------------------------
+
+// webhookLockLease is how long a claimed delivery stays owned by one worker.
+// A longer HTTP delay is bounded by webhookHTTPTimeout, so a stale lease only
+// means a crashed worker left a row locked.
+const webhookLockLease = "10 minutes"
 
 // deliverWebhook performs one signed POST and returns the HTTP status code.
 func deliverWebhook(ctx context.Context, rawURL, secret, deliveryID, event string, body []byte) (int, error) {
@@ -507,7 +522,7 @@ func deliverWebhook(ctx context.Context, rawURL, secret, deliveryID, event strin
 		return 0, err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("User-Agent", "NOVER-Webhooks/0.9")
+	request.Header.Set("User-Agent", "NOVER-Webhooks/0.9.1")
 	request.Header.Set("X-NOVER-Timestamp", timestamp)
 	request.Header.Set("X-NOVER-Event", event)
 	request.Header.Set("X-NOVER-Delivery", deliveryID)
@@ -522,28 +537,15 @@ func deliverWebhook(ctx context.Context, rawURL, secret, deliveryID, event strin
 	return response.StatusCode, nil
 }
 
-// processWebhookBatch claims and delivers up to limit due rows. It returns how
-// many rows it attempted. Tests call this directly instead of starting the
+// processWebhookBatch claims and delivers up to limit due rows. Claiming happens
+// in a transaction that stamps locked_at/locked_by and skips rows another worker
+// holds, so multiple API instances cannot deliver the same row twice. Rows whose
+// lock is older than webhookLockLease are reclaimed (worker crash). It returns
+// how many rows it attempted. Tests call this directly instead of starting the
 // polling goroutine.
 func (a *App) processWebhookBatch(ctx context.Context, limit int) (int, error) {
 	if limit <= 0 {
 		limit = webhookDispatchBatch
-	}
-	rows, err := a.db.Query(ctx, `
-		WITH claimed AS (
-			SELECT id FROM webhook_deliveries
-			WHERE status='PENDING' AND next_attempt_at<=NOW()
-			ORDER BY next_attempt_at
-			LIMIT $1
-			FOR UPDATE SKIP LOCKED
-		)
-		SELECT d.id, d.tenant_id, d.endpoint_id, d.event, d.payload, d.attempts, e.url, e.secret_cipher
-		FROM webhook_deliveries d
-		JOIN claimed c ON c.id=d.id
-		JOIN webhook_endpoints e ON e.id=d.endpoint_id AND e.tenant_id=d.tenant_id
-		ORDER BY d.next_attempt_at`, limit)
-	if err != nil {
-		return 0, err
 	}
 	type pending struct {
 		id, tenantID, endpointID, event string
@@ -552,6 +554,26 @@ func (a *App) processWebhookBatch(ctx context.Context, limit int) (int, error) {
 		url, cipher                     string
 	}
 	items := make([]pending, 0, limit)
+
+	tx, err := a.db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `
+		SELECT d.id, d.tenant_id, d.endpoint_id, d.event, d.payload, d.attempts, e.url, e.secret_cipher
+		FROM webhook_deliveries d
+		JOIN webhook_endpoints e ON e.id=d.endpoint_id AND e.tenant_id=d.tenant_id
+		WHERE d.status='PENDING'
+		  AND d.next_attempt_at<=NOW()
+		  AND e.enabled
+		  AND (d.locked_at IS NULL OR d.locked_at < NOW() - $2::interval)
+		ORDER BY d.next_attempt_at
+		LIMIT $1
+		FOR UPDATE OF d SKIP LOCKED`, limit, webhookLockLease)
+	if err != nil {
+		return 0, err
+	}
 	for rows.Next() {
 		var item pending
 		if err := rows.Scan(&item.id, &item.tenantID, &item.endpointID, &item.event, &item.payload, &item.attempts, &item.url, &item.cipher); err != nil {
@@ -564,6 +586,16 @@ func (a *App) processWebhookBatch(ctx context.Context, limit int) (int, error) {
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
+	workerID := backgroundJobWorkerID()
+	for _, item := range items {
+		if _, err := tx.Exec(ctx, `UPDATE webhook_deliveries SET locked_at=NOW(), locked_by=$2, updated_at=NOW() WHERE id=$1`, item.id, workerID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+
 	for _, item := range items {
 		secret, err := a.decryptMFASecret(item.cipher)
 		if err != nil {
@@ -572,7 +604,7 @@ func (a *App) processWebhookBatch(ctx context.Context, limit int) (int, error) {
 		}
 		statusCode, deliverErr := deliverWebhook(ctx, item.url, secret, item.id, item.event, item.payload)
 		if deliverErr == nil && statusCode >= 200 && statusCode <= 299 {
-			_, _ = a.db.Exec(ctx, `UPDATE webhook_deliveries SET status='DELIVERED', attempts=attempts+1, response_status=$2, last_error='', delivered_at=NOW(), updated_at=NOW() WHERE id=$1`, item.id, statusCode)
+			_, _ = a.db.Exec(ctx, `UPDATE webhook_deliveries SET status='DELIVERED', attempts=attempts+1, response_status=$2, last_error='', delivered_at=NOW(), locked_at=NULL, locked_by=NULL, updated_at=NOW() WHERE id=$1`, item.id, statusCode)
 			_, _ = a.db.Exec(ctx, `UPDATE webhook_endpoints SET last_delivery_at=NOW(), last_status='DELIVERED', failure_count=0 WHERE id=$1 AND tenant_id=$2`, item.endpointID, item.tenantID)
 			continue
 		}
@@ -597,7 +629,7 @@ func (a *App) recordWebhookFailure(ctx context.Context, deliveryID, tenantID, en
 	} else {
 		next = next.Add(webhookRetryDelays[attempts-1])
 	}
-	_, _ = a.db.Exec(ctx, `UPDATE webhook_deliveries SET status=$2, attempts=$3, next_attempt_at=$4, response_status=NULLIF($5,0), last_error=$6, updated_at=NOW() WHERE id=$1`, deliveryID, status, attempts, next, statusCode, truncateWebhookError(message))
+	_, _ = a.db.Exec(ctx, `UPDATE webhook_deliveries SET status=$2, attempts=$3, next_attempt_at=$4, response_status=NULLIF($5,0), last_error=$6, locked_at=NULL, locked_by=NULL, updated_at=NOW() WHERE id=$1`, deliveryID, status, attempts, next, statusCode, truncateWebhookError(message))
 	_, _ = a.db.Exec(ctx, `UPDATE webhook_endpoints SET last_delivery_at=NOW(), last_status='FAILED', failure_count=failure_count+1 WHERE id=$1 AND tenant_id=$2`, endpointID, tenantID)
 }
 

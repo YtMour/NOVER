@@ -2,6 +2,26 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.9.1] - 2026-12-01
+
+主题：审计修复与并发/安全加固（v0.9.0 审计发现项全部关闭）。
+
+### 正确性修复
+
+- **Webhook 投递锁**（迁移 `0013_webhook_delivery_locks.sql`）：dispatcher 在事务内 `FOR UPDATE OF d SKIP LOCKED` 领取并持久化 `locked_at`/`locked_by`，HTTP 期间保持租约；多实例不再重复投递同一行，崩溃 worker 的过期租约（10 分钟）可被回收。
+- **后台任务崩溃回收**：`RUNNING` 且锁超过 15 分钟的任务可被重新领取，不再永久卡死；仍受 `max_attempts` 约束。
+- **停用端点立即生效**：`PUT /webhooks/{id}` 置 `enabled=false` 时把该端点 `PENDING` 投递置为 `FAILED`（`last_error=endpoint disabled`），dispatcher 也只领取启用端点；重新启用后可显式重放。
+- **测试投递失败原因**：非 2xx 的 `POST /webhooks/{id}/test` 现在返回 `error: "HTTP <code>"`，不再只有状态码。
+- **Webhook 审计资源类型**：`WEBHOOK_*` 事件的 `resource_type` 由 `operator_user` 修正为 `webhook`（重放为 `webhook_delivery`），审计筛选/导出语义正确。
+- **导出结果容错**：数据库中的结果 JSON 损坏时，状态接口降级为 `FAILED` + `last_error`，不再 500。
+- **异步导出行数上限**：单任务上限 200000 行，超限任务失败并提示缩小时间范围，避免 worker 内存/磁盘被单租户打爆；导出文件仍由 `maintenance` 在 24 小时后按孤儿文件清理。
+
+### 测试与验证
+
+- 新增集成回归：投递锁租约/过期回收、并发 dispatcher 恰好一次、停用取消、审计资源类型、卡死任务回收。
+- 新增压测（`-tags=integration,stress`）：300 条投递 × 4 dispatcher、40 个导出任务 × 4 worker，验证恰好一次与吞吐。
+- 新增 `scripts/qa/webhook-audit-smoke.ps1`（并入 `run-all.ps1`，共 5 套）与 `scripts/qa/security-smoke.ps1`（认证绕过、输入校验、密钥泄露、超大请求体、登录限流）。
+
 ## [0.9.0] - 2026-11-30
 
 主题：规模化与集成（出站 Webhook、异步任务与审计导出、可选 Redis 共享限流）。

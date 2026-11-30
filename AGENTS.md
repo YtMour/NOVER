@@ -58,7 +58,9 @@ Windows PowerShell 5.1 可直接运行本仓库脚本，不需要 pwsh 7：
 ### 业务冒烟（需 `.env` 与 `docker compose up -d --build`）
 
 ```powershell
-.\scripts\qa\run-all.ps1                          # 四套顺序执行，任一失败返回非零
+.\scripts\qa\run-all.ps1                          # 五套顺序执行，任一失败返回非零
+.\scripts\qa\security-smoke.ps1                   # 认证绕过/输入校验/限流（会短时触发 429）
+.\scripts\qa\webhook-audit-smoke.ps1              # Webhook 与异步审计导出
 .\scripts\qa\version-entitlement-smoke.ps1        # 版本权益、草稿隐藏、下载额度
 .\scripts\qa\tenant-delivery-smoke.ps1            # 租户隔离、商户目录与交付
 .\scripts\qa\operator-capabilities-smoke.ps1      # 商品资料/更新策略/退款/成员/改密/会话/审计
@@ -189,7 +191,7 @@ docker compose --profile ops run --rm migrate -apply       # 应用待执行迁�
 - [docs/design-system.md](docs/design-system.md)：视觉设计系统与 UX/可访问性规范
 - [docs/admin-saas-design.md](docs/admin-saas-design.md)：控制台与 SaaS 设计
 - [docs/roadmap.md](docs/roadmap.md)：迭代路线
-- [docs/audit-split.md](docs/audit-split.md)、[docs/audit-2026-11-19.md](docs/audit-2026-11-19.md)、[docs/audit-2026-11-19-v0.3.0.md](docs/audit-2026-11-19-v0.3.0.md)、[docs/audit-2026-11-19-v0.4.0.md](docs/audit-2026-11-19-v0.4.0.md)、[docs/audit-2026-11-19-v0.5.0.md](docs/audit-2026-11-19-v0.5.0.md)、[docs/audit-2026-11-30-v0.6.0.md](docs/audit-2026-11-30-v0.6.0.md)、[docs/audit-2026-11-30-v0.7.0.md](docs/audit-2026-11-30-v0.7.0.md)、[docs/audit-2026-11-30-v0.8.0.md](docs/audit-2026-11-30-v0.8.0.md)、[docs/audit-2026-11-30-v0.9.0.md](docs/audit-2026-11-30-v0.9.0.md)：验收与审计证据
+- [docs/audit-split.md](docs/audit-split.md)、[docs/audit-2026-11-19.md](docs/audit-2026-11-19.md)、[docs/audit-2026-11-19-v0.3.0.md](docs/audit-2026-11-19-v0.3.0.md)、[docs/audit-2026-11-19-v0.4.0.md](docs/audit-2026-11-19-v0.4.0.md)、[docs/audit-2026-11-19-v0.5.0.md](docs/audit-2026-11-19-v0.5.0.md)、[docs/audit-2026-11-30-v0.6.0.md](docs/audit-2026-11-30-v0.6.0.md)、[docs/audit-2026-11-30-v0.7.0.md](docs/audit-2026-11-30-v0.7.0.md)、[docs/audit-2026-11-30-v0.8.0.md](docs/audit-2026-11-30-v0.8.0.md)、[docs/audit-2026-11-30-v0.9.0.md](docs/audit-2026-11-30-v0.9.0.md)、[docs/audit-2026-12-01-v0.9.1.md](docs/audit-2026-12-01-v0.9.1.md)：验收与审计证据
 - [CHANGELOG.md](CHANGELOG.md)：版本变更记录
 
 ## 12. 工作方式
