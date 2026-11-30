@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -157,6 +158,94 @@ func validWebhookURL(raw, environment string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
+// validateWebhookTarget rejects endpoints that resolve to non-public addresses.
+// v0.9.1 and earlier accepted any HTTPS host, which let a tenant point a
+// webhook at loopback/private/link-local services (SSRF). Loopback stays allowed
+// outside production so local receivers remain testable.
+func validateWebhookTarget(ctx context.Context, raw, environment string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return errors.New("invalid webhook URL")
+	}
+	ips, err := webhookHostIPs(ctx, parsed.Hostname())
+	if err != nil {
+		return fmt.Errorf("resolve webhook host: %w", err)
+	}
+	if len(ips) == 0 {
+		return errors.New("webhook host has no address")
+	}
+	for _, ip := range ips {
+		if !webhookIPAllowed(ip, environment) {
+			return fmt.Errorf("webhook target %s is not a public address", ip)
+		}
+	}
+	return nil
+}
+
+func webhookHostIPs(ctx context.Context, host string) ([]net.IP, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		return []net.IP{ip}, nil
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return net.DefaultResolver.LookupIP(lookupCtx, "ip", host)
+}
+
+// webhookIPAllowed is the single SSRF policy for save-time and dial-time checks.
+func webhookIPAllowed(ip net.IP, environment string) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return environment != "production"
+	}
+	if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return false
+	}
+	if ip.IsPrivate() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		// CGNAT 100.64.0.0/10 is never a legitimate webhook target.
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return false
+		}
+		// RFC 2544 benchmarking space (198.18.0.0/15) is used as a fake-ip range
+		// by local DNS proxies; allow it outside production so dev receivers keep
+		// working, but never reach it from a production deployment.
+		if environment == "production" && v4[0] == 198 && (v4[1] == 18 || v4[1] == 19) {
+			return false
+		}
+	}
+	return true
+}
+
+// webhookDialContext resolves the destination and dials only validated IPs, so
+// a DNS answer cannot rebind to a private address after the save-time check.
+func webhookDialContext(environment string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: webhookHTTPTimeout}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := webhookHostIPs(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		for _, ip := range ips {
+			if !webhookIPAllowed(ip, environment) {
+				continue
+			}
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+		}
+		return nil, errors.New("webhook target has no permitted address")
+	}
+}
+
 func randomWebhookSecret() (string, error) {
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -275,14 +364,8 @@ func (a *App) createWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_webhook", "Provide a name, an HTTPS URL, and at least one supported event.")
 		return
 	}
-	var count int
-	if err := a.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM webhook_endpoints WHERE tenant_id=$1`, identity.TenantID).Scan(&count); err != nil {
-		a.logError(r, "count webhook endpoints failed", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
-		return
-	}
-	if count >= webhookEndpointLimit {
-		writeError(w, http.StatusConflict, "webhook_limit_reached", "A tenant can configure at most 10 webhook endpoints.")
+	if err := validateWebhookTarget(r.Context(), input.URL, a.cfg.Environment); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_webhook", "The webhook URL must resolve to a public address.")
 		return
 	}
 	secret, err := randomWebhookSecret()
@@ -307,10 +390,39 @@ func (a *App) createWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
 		return
 	}
+	tx, err := a.db.Begin(r.Context())
+	if err != nil {
+		a.logError(r, "begin webhook create failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	// Serialize the 10-endpoint quota per tenant: a plain COUNT then INSERT lets
+	// two concurrent requests both pass the check.
+	if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, identity.TenantID); err != nil {
+		a.logError(r, "lock webhook quota failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
+		return
+	}
+	var count int
+	if err := tx.QueryRow(r.Context(), `SELECT COUNT(*) FROM webhook_endpoints WHERE tenant_id=$1`, identity.TenantID).Scan(&count); err != nil {
+		a.logError(r, "count webhook endpoints failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
+		return
+	}
+	if count >= webhookEndpointLimit {
+		writeError(w, http.StatusConflict, "webhook_limit_reached", "A tenant can configure at most 10 webhook endpoints.")
+		return
+	}
 	var item webhookEndpoint
-	err = a.db.QueryRow(r.Context(), `INSERT INTO webhook_endpoints (id, tenant_id, name, url, secret_cipher, events, enabled, description) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, name, url, events, enabled, description, last_delivery_at, COALESCE(last_status,''), failure_count, created_at, updated_at`, id, identity.TenantID, input.Name, input.URL, cipher, input.Events, enabled, input.Description).Scan(&item.ID, &item.Name, &item.URL, &item.Events, &item.Enabled, &item.Description, &item.LastDeliveryAt, &item.LastStatus, &item.FailureCount, &item.CreatedAt, &item.UpdatedAt)
+	err = tx.QueryRow(r.Context(), `INSERT INTO webhook_endpoints (id, tenant_id, name, url, secret_cipher, events, enabled, description) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, name, url, events, enabled, description, last_delivery_at, COALESCE(last_status,''), failure_count, created_at, updated_at`, id, identity.TenantID, input.Name, input.URL, cipher, input.Events, enabled, input.Description).Scan(&item.ID, &item.Name, &item.URL, &item.Events, &item.Enabled, &item.Description, &item.LastDeliveryAt, &item.LastStatus, &item.FailureCount, &item.CreatedAt, &item.UpdatedAt)
 	if err != nil {
 		a.logError(r, "insert webhook endpoint failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		a.logError(r, "commit webhook create failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
 		return
 	}
@@ -328,6 +440,10 @@ func (a *App) updateWebhook(w http.ResponseWriter, r *http.Request) {
 	input.normalize()
 	if !input.valid(a.cfg.Environment) {
 		writeError(w, http.StatusBadRequest, "invalid_webhook", "Provide a name, an HTTPS URL, and at least one supported event.")
+		return
+	}
+	if err := validateWebhookTarget(r.Context(), input.URL, a.cfg.Environment); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_webhook", "The webhook URL must resolve to a public address.")
 		return
 	}
 	enabled := true
@@ -394,6 +510,9 @@ func (a *App) rotateWebhookSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "webhook_not_found", "Webhook endpoint was not found.")
 		return
 	}
+	// Queued deliveries would otherwise be signed with the new secret before the
+	// receiver has it; park them as FAILED so the operator replays deliberately.
+	_, _ = a.db.Exec(r.Context(), `UPDATE webhook_deliveries SET status='FAILED', last_error='secret rotated; replay after updating the receiver', next_attempt_at=NOW(), locked_at=NULL, locked_by=NULL, updated_at=NOW() WHERE endpoint_id=$1 AND tenant_id=$2 AND status='PENDING'`, chi.URLParam(r, "webhookID"), identity.TenantID)
 	a.recordOperatorAuditTyped(r, identity.TenantID, "WEBHOOK_SECRET_ROTATED", "webhook", chi.URLParam(r, "webhookID"), identity.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"secret": secret})
 }
@@ -417,6 +536,10 @@ func (a *App) testWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "The test delivery could not be sent.")
 		return
 	}
+	if err := validateWebhookTarget(r.Context(), rawURL, a.cfg.Environment); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_webhook", "The webhook URL must resolve to a public address.")
+		return
+	}
 	deliveryID, err := randomID()
 	if err != nil {
 		a.logError(r, "generate webhook delivery id failed", err)
@@ -429,7 +552,7 @@ func (a *App) testWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "The test delivery could not be sent.")
 		return
 	}
-	statusCode, err := deliverWebhook(r.Context(), rawURL, secret, deliveryID, "test", body)
+	statusCode, err := deliverWebhook(r.Context(), a.cfg.Environment, rawURL, secret, deliveryID, "test", body)
 	lastStatus := "DELIVERED"
 	if err != nil || statusCode < 200 || statusCode > 299 {
 		lastStatus = "FAILED"
@@ -514,20 +637,28 @@ func (a *App) replayWebhookDelivery(w http.ResponseWriter, r *http.Request) {
 // means a crashed worker left a row locked.
 const webhookLockLease = "10 minutes"
 
-// deliverWebhook performs one signed POST and returns the HTTP status code.
-func deliverWebhook(ctx context.Context, rawURL, secret, deliveryID, event string, body []byte) (int, error) {
+// deliverWebhook performs one signed POST and returns the HTTP status code. The
+// transport validates every resolved address, so rebinding DNS cannot reach a
+// private network after the endpoint was saved.
+func deliverWebhook(ctx context.Context, environment, rawURL, secret, deliveryID, event string, body []byte) (int, error) {
 	timestamp := fmt.Sprintf("%d", time.Now().Unix())
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("User-Agent", "NOVER-Webhooks/0.9.1")
+	request.Header.Set("User-Agent", "NOVER-Webhooks/0.9.2")
 	request.Header.Set("X-NOVER-Timestamp", timestamp)
 	request.Header.Set("X-NOVER-Event", event)
 	request.Header.Set("X-NOVER-Delivery", deliveryID)
 	request.Header.Set("X-NOVER-Signature", webhookSignature([]byte(secret), timestamp, body))
-	client := &http.Client{Timeout: webhookHTTPTimeout}
+	client := &http.Client{
+		Timeout: webhookHTTPTimeout,
+		Transport: &http.Transport{
+			Proxy:       nil,
+			DialContext: webhookDialContext(environment),
+		},
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return 0, err
@@ -602,7 +733,7 @@ func (a *App) processWebhookBatch(ctx context.Context, limit int) (int, error) {
 			a.recordWebhookFailure(ctx, item.id, item.tenantID, item.endpointID, item.attempts, 0, "secret decryption failed")
 			continue
 		}
-		statusCode, deliverErr := deliverWebhook(ctx, item.url, secret, item.id, item.event, item.payload)
+		statusCode, deliverErr := deliverWebhook(ctx, a.cfg.Environment, item.url, secret, item.id, item.event, item.payload)
 		if deliverErr == nil && statusCode >= 200 && statusCode <= 299 {
 			_, _ = a.db.Exec(ctx, `UPDATE webhook_deliveries SET status='DELIVERED', attempts=attempts+1, response_status=$2, last_error='', delivered_at=NOW(), locked_at=NULL, locked_by=NULL, updated_at=NOW() WHERE id=$1`, item.id, statusCode)
 			_, _ = a.db.Exec(ctx, `UPDATE webhook_endpoints SET last_delivery_at=NOW(), last_status='DELIVERED', failure_count=0 WHERE id=$1 AND tenant_id=$2`, item.endpointID, item.tenantID)

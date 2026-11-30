@@ -224,6 +224,8 @@ v0.9.0 新增集成数据：出站 Webhook（`webhook_endpoints` 保存加密 se
 
 v0.9.1 增加投递租约（迁移 `0013_webhook_delivery_locks.sql`）：`webhook_deliveries.locked_at/locked_by` 由事务内领取写入，HTTP 投递期间保持；超过 10 分钟的租约视为 worker 崩溃并回收，停用端点会取消其 PENDING 投递。后台任务对 `RUNNING` 超过 15 分钟的行同样可重新领取；单个异步导出上限 200000 行。
 
+v0.9.2 增加出站目标校验：Webhook 保存/修改/测试/投递时解析主机并拒绝私网、链路本地、CGNAT 与未指定地址（生产环境也拒绝回环与 198.18.0.0/15 fake-ip 段），投递用自定义 `DialContext` 复查解析结果以防 DNS rebinding；每租户最多 3 个并发异步导出任务。
+
 实际建表时需要加唯一约束：
 
 - `products.id`

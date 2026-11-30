@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -31,6 +33,9 @@ const (
 	// auditExportJobMaxRows bounds one asynchronous export so a huge tenant
 	// cannot exhaust worker memory or disk in a single job.
 	auditExportJobMaxRows = 200000
+
+	// auditExportJobMaxActive bounds concurrent PENDING/RUNNING jobs per tenant.
+	auditExportJobMaxActive = 3
 
 	// auditExportJobMaxAttempts is the row default, restated here so the insert
 	// does not depend on the column default.
@@ -76,6 +81,7 @@ type backgroundJobRecord struct {
 	Attempts  int
 	LastError *string
 	Result    *auditExportJobResult
+	CreatedAt time.Time
 }
 
 // auditExportJobResultView is the public result shape: rows/size/format/expiry
@@ -95,6 +101,7 @@ type auditExportJobView struct {
 	Attempts  int                       `json:"attempts"`
 	LastError *string                   `json:"last_error"`
 	Result    *auditExportJobResultView `json:"result"`
+	CreatedAt time.Time                 `json:"created_at"`
 }
 
 // auditExportJobPayloadFromFilter normalizes validated bounds back to RFC3339.
@@ -245,11 +252,40 @@ func (a *App) createAuditExportJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be created.")
 		return
 	}
-	if _, err := a.db.Exec(r.Context(), `
+	tx, err := a.db.Begin(r.Context())
+	if err != nil {
+		a.logError(r, "begin audit export job failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be created.")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	// Cap concurrent async exports per tenant so one account cannot flood the
+	// worker queue; the advisory lock closes the check/insert race.
+	if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, identity.TenantID); err != nil {
+		a.logError(r, "lock audit export quota failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be created.")
+		return
+	}
+	var active int
+	if err := tx.QueryRow(r.Context(), `SELECT COUNT(*) FROM background_jobs WHERE tenant_id=$1 AND kind='AUDIT_EXPORT' AND status IN ('PENDING','RUNNING')`, identity.TenantID).Scan(&active); err != nil {
+		a.logError(r, "count active audit export jobs failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be created.")
+		return
+	}
+	if active >= auditExportJobMaxActive {
+		writeError(w, http.StatusConflict, "export_limit_reached", "Wait for the current export jobs to finish (at most 3 active).")
+		return
+	}
+	if _, err := tx.Exec(r.Context(), `
 		INSERT INTO background_jobs (id, tenant_id, kind, status, payload, max_attempts, created_by)
 		VALUES ($1, $2, 'AUDIT_EXPORT', 'PENDING', $3::jsonb, $4, $5)`,
 		id, identity.TenantID, string(payload), auditExportJobMaxAttempts, operatorActor(r)); err != nil {
 		a.logError(r, "insert audit export job failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be created.")
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		a.logError(r, "commit audit export job failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be created.")
 		return
 	}
@@ -330,26 +366,79 @@ func (a *App) loadAuditExportJob(ctx context.Context, tenantID, jobID string) (b
 	record := backgroundJobRecord{}
 	var rawResult []byte
 	err := a.db.QueryRow(ctx, `
-		SELECT id, status, attempts, last_error, result
+		SELECT id, status, attempts, last_error, result, created_at
 		FROM background_jobs
 		WHERE id = $1 AND tenant_id = $2 AND kind = 'AUDIT_EXPORT'`, jobID, tenantID).
-		Scan(&record.ID, &record.Status, &record.Attempts, &record.LastError, &rawResult)
+		Scan(&record.ID, &record.Status, &record.Attempts, &record.LastError, &rawResult, &record.CreatedAt)
 	if err != nil {
 		return record, err
 	}
-	if len(rawResult) > 0 {
-		var result auditExportJobResult
-		if err := json.Unmarshal(rawResult, &result); err != nil {
-			// A corrupted result JSON must not make the status endpoint 500.
-			a.logger.Error("decode audit export result failed", "job_id", record.ID, "error", err)
-			record.Status = backgroundJobStatusFailed
-			message := "export result is unreadable"
-			record.LastError = &message
-			return record, nil
-		}
-		record.Result = &result
-	}
+	a.decodeAuditExportResult(&record, rawResult)
 	return record, nil
+}
+
+// decodeAuditExportResult tolerates a corrupted result JSON: the status
+// endpoint reports FAILED instead of failing with 500.
+func (a *App) decodeAuditExportResult(record *backgroundJobRecord, raw []byte) {
+	if len(raw) == 0 {
+		return
+	}
+	var result auditExportJobResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		a.logger.Error("decode audit export result failed", "job_id", record.ID, "error", err)
+		record.Status = backgroundJobStatusFailed
+		message := "export result is unreadable"
+		record.LastError = &message
+		return
+	}
+	record.Result = &result
+}
+
+// listAuditExportJobs returns the tenant's recent asynchronous exports so the
+// console can show history after a reload (the job id no longer has to live in
+// component state).
+func (a *App) listAuditExportJobs(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	limit := 10
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 50 {
+			writeError(w, http.StatusBadRequest, "invalid_pagination", "Use a limit between 1 and 50.")
+			return
+		}
+		limit = parsed
+	}
+	rows, err := a.db.Query(r.Context(), `
+		SELECT id, status, attempts, last_error, result, created_at
+		FROM background_jobs
+		WHERE tenant_id = $1 AND kind = 'AUDIT_EXPORT'
+		ORDER BY created_at DESC
+		LIMIT $2`, identity.TenantID, limit)
+	if err != nil {
+		a.logError(r, "list audit export jobs failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Export jobs could not be loaded.")
+		return
+	}
+	defer rows.Close()
+	now := time.Now()
+	items := make([]auditExportJobView, 0, limit)
+	for rows.Next() {
+		record := backgroundJobRecord{}
+		var rawResult []byte
+		if err := rows.Scan(&record.ID, &record.Status, &record.Attempts, &record.LastError, &rawResult, &record.CreatedAt); err != nil {
+			a.logError(r, "scan audit export job failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Export jobs could not be loaded.")
+			return
+		}
+		a.decodeAuditExportResult(&record, rawResult)
+		items = append(items, a.auditExportJobView(record, now))
+	}
+	if err := rows.Err(); err != nil {
+		a.logError(r, "iterate audit export jobs failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Export jobs could not be loaded.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "limit": limit})
 }
 
 // auditExportJobView builds the public status body. download_url is only present
@@ -360,6 +449,7 @@ func (a *App) auditExportJobView(record backgroundJobRecord, now time.Time) audi
 		Status:    record.Status,
 		Attempts:  record.Attempts,
 		LastError: record.LastError,
+		CreatedAt: record.CreatedAt,
 	}
 	if record.Status != auditExportJobDownloadableStatus || record.Result == nil {
 		return view
@@ -388,6 +478,7 @@ func (a *App) auditExportJobView(record backgroundJobRecord, now time.Time) audi
 // GET /api/v1/cp-7f3c/audit-exports/{jobID},
 // GET /api/v1/cp-7f3c/audit-exports/{jobID}/download
 func (a *App) mountOperatorAuditJobRoutes(r chi.Router) {
+	r.With(a.requirePermission(permissionAuditRead)).Get("/audit-exports", a.listAuditExportJobs)
 	r.With(a.requirePermission(permissionAuditRead)).Post("/audit-exports", a.createAuditExportJob)
 	r.With(a.requirePermission(permissionAuditRead)).Get("/audit-exports/{jobID}", a.getAuditExportJob)
 	r.With(a.requirePermission(permissionAuditRead)).Get("/audit-exports/{jobID}/download", a.downloadAuditExportJob)

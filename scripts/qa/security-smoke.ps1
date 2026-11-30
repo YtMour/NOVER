@@ -50,7 +50,8 @@ $result = [ordered]@{
   request_id_present    = $false
   rate_limit_status     = $null
   rate_limit_header     = $null
-  private_https_accepted = $null
+  private_https_status   = $null
+  private_https_code     = $null
   pass                  = $false
 }
 
@@ -99,7 +100,10 @@ try {
   $sessionResponse = Invoke-WebRequest -Method Get -Uri "$base/api/v1/$operatorPath/session" -Headers $headers -UseBasicParsing
   $result.request_id_present = [bool]$sessionResponse.Headers['X-Request-Id']
 
-  $result.private_https_accepted = StatusOf {
+  $result.private_https_status = StatusOf {
+    Invoke-RestMethod -Method Post -Uri "$base/api/v1/$operatorPath/webhooks" -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes((@{ name = 'private-https'; url = 'https://10.0.0.1/hook'; events = @('refund.applied') } | ConvertTo-Json)))
+  }
+  $result.private_https_code = CodeOf {
     Invoke-RestMethod -Method Post -Uri "$base/api/v1/$operatorPath/webhooks" -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes((@{ name = 'private-https'; url = 'https://10.0.0.1/hook'; events = @('refund.applied') } | ConvertTo-Json)))
   }
 
@@ -123,7 +127,8 @@ try {
     ($result.unknown_event_status -eq 400) -and ($result.unknown_event_code -eq 'invalid_webhook') -and
     (-not $result.secret_leak) -and ($result.bad_export_status -eq 400) -and ($result.bad_export_code -eq 'invalid_json') -and
     ($result.oversized_status -ne 200) -and ($result.oversized_status -ne 500) -and
-    $result.request_id_present -and ($result.rate_limit_status -eq 429) -and ($result.rate_limit_header -ne '')
+    $result.request_id_present -and ($result.rate_limit_status -eq 429) -and ($result.rate_limit_header -ne '') -and
+    ($result.private_https_status -eq 400) -and ($result.private_https_code -eq 'invalid_webhook')
 } finally {
   if ($webhookId) {
     try {

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"net"
 	"testing"
 	"time"
 )
@@ -109,5 +111,60 @@ func TestWebhookRetryDelays(t *testing.T) {
 		if webhookRetryDelays[i] != want[i] {
 			t.Fatalf("retry delay %d = %v want %v", i, webhookRetryDelays[i], want[i])
 		}
+	}
+}
+
+func TestWebhookIPAllowed(t *testing.T) {
+	cases := []struct {
+		ip          string
+		environment string
+		want        bool
+	}{
+		{"127.0.0.1", "development", true},
+		{"127.0.0.1", "production", false},
+		{"::1", "development", true},
+		{"::1", "production", false},
+		{"10.1.2.3", "development", false},
+		{"172.16.0.1", "production", false},
+		{"192.168.0.10", "production", false},
+		{"169.254.169.254", "development", false},
+		{"100.64.0.1", "production", false},
+		{"198.18.0.5", "production", false},
+		{"198.18.0.5", "development", true},
+		{"0.0.0.0", "development", false},
+		{"fd00::1", "production", false},
+		{"8.8.8.8", "production", true},
+		{"1.1.1.1", "development", true},
+	}
+	for _, tc := range cases {
+		if got := webhookIPAllowed(net.ParseIP(tc.ip), tc.environment); got != tc.want {
+			t.Errorf("webhookIPAllowed(%s, %s) = %v want %v", tc.ip, tc.environment, got, tc.want)
+		}
+	}
+}
+
+func TestValidateWebhookTarget(t *testing.T) {
+	cases := []struct {
+		name        string
+		raw         string
+		environment string
+		wantErr     bool
+	}{
+		{"loopback allowed in dev", "https://127.0.0.1/hook", "development", false},
+		{"loopback rejected in prod", "https://127.0.0.1/hook", "production", true},
+		{"ipv6 loopback allowed in dev", "https://[::1]/hook", "development", false},
+		{"private ipv4", "https://10.0.0.1/hook", "development", true},
+		{"private ipv6", "https://[fd00::1]/hook", "production", true},
+		{"link-local metadata", "https://169.254.169.254/latest/meta-data", "development", true},
+		{"cgnat", "https://100.64.0.1/hook", "production", true},
+		{"public ip", "https://8.8.8.8/hook", "production", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateWebhookTarget(context.Background(), tc.raw, tc.environment)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validateWebhookTarget(%s) err = %v wantErr %v", tc.raw, err, tc.wantErr)
+			}
+		})
 	}
 }

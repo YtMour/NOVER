@@ -85,13 +85,17 @@ try {
   $result.download_bytes = [Text.Encoding]::UTF8.GetByteCount($text)
   $result.download_ok = ($result.download_bytes -gt 0)
 
+  $exportList = Invoke-RestMethod -Method Get -Uri "$base/api/v1/$operatorPath/audit-exports?limit=10" -Headers $headers
+  $listed = @($exportList.items) | Where-Object { $_.id -eq $job.id }
+  $result.job_listed = [bool]$listed -and [bool]$listed.created_at
+
   Invoke-RestMethod -Method Delete -Uri "$base/api/v1/$operatorPath/webhooks/$webhookId" -Headers $headers | Out-Null
   $webhookId = $null
   $result.deleted = $true
 
   $result.pass = $result.health -eq 'ready' -and $result.webhook_read -and $result.webhook_manage -and
     $result.created -and ($result.secret_len -eq 64) -and (-not $result.list_leaks) -and
-    $result.job_created -and ($result.job_status -eq 'DONE') -and ($result.job_rows -gt 0) -and $result.download_ok -and $result.deleted
+    $result.job_created -and ($result.job_status -eq 'DONE') -and ($result.job_rows -gt 0) -and $result.download_ok -and $result.job_listed -and $result.deleted
 } catch {
   $result.error = $_.Exception.Message
   throw

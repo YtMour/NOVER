@@ -1,11 +1,11 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronUp, Download, ListFilter, RefreshCw, ScrollText } from 'lucide-react'
 import { StatusMessage } from '../../components/StatusMessage'
 import { SkeletonRows } from '../../components/Skeleton'
 import { loadAuditEvents } from '../../lib/api'
 import { downloadAuditExport, saveAuditExport, type AuditExportFormat } from '../../lib/apiAuditExport'
-import { createAuditExportJob, downloadAuditExportJob, loadAuditExportJob, type AuditExportJob } from '../../lib/apiAuditJob'
+import { createAuditExportJob, downloadAuditExportJob, listAuditExportJobs, loadAuditExportJob, type AuditExportJob } from '../../lib/apiAuditJob'
 import { describeError } from '../../lib/errors'
 import type { AuditEvent } from '../../types'
 
@@ -28,6 +28,9 @@ export function AuditView({ token }: { token: string }) {
   const [job, setJob] = useState<AuditExportJob | null>(null)
   const [jobBusy, setJobBusy] = useState(false)
   const [jobError, setJobError] = useState<string | null>(null)
+  const [recentJobs, setRecentJobs] = useState<AuditExportJob[]>([])
+  const [recentLoading, setRecentLoading] = useState(true)
+  const [recentError, setRecentError] = useState<string | null>(null)
   const audit = useInfiniteQuery({
     queryKey: ['audit-events', token, filters],
     initialPageParam: 0,
@@ -69,6 +72,35 @@ export function AuditView({ token }: { token: string }) {
     }
   }
 
+  // 后台导出的任务 id 只存在组件状态里，刷新页面就会丢失；进入页面时拉一次
+  // 最近任务，用户回来仍能下载 24 小时内生成的文件。
+  async function refreshRecentJobs() {
+    setRecentLoading(true)
+    setRecentError(null)
+    try {
+      const data = await listAuditExportJobs(token)
+      setRecentJobs(data.items)
+    } catch (error) {
+      setRecentError(describeError(error))
+    } finally {
+      setRecentLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void refreshRecentJobs()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token])
+
+  async function downloadRecentJob(target: AuditExportJob) {
+    setRecentError(null)
+    try {
+      saveAuditExport(await downloadAuditExportJob(token, target))
+    } catch (error) {
+      setRecentError(describeError(error))
+    }
+  }
+
   // 后台生成大导出：创建任务后每 2 秒查询一次，最多 60 次；DONE 显示下载，
   // FAILED 显示 last_error。同步导出保持原样，两者互不影响。
   async function startBackgroundExport(format: AuditExportFormat) {
@@ -77,13 +109,16 @@ export function AuditView({ token }: { token: string }) {
     setJobBusy(true)
     try {
       const created = await createAuditExportJob(token, { format })
-      let current: AuditExportJob = { id: created.id, status: created.status, attempts: 0, last_error: null, result: null }
+      let current: AuditExportJob = { id: created.id, status: created.status, attempts: 0, last_error: null, result: null, created_at: new Date().toISOString() }
       setJob(current)
       for (let attempt = 0; attempt < JOB_POLL_LIMIT; attempt += 1) {
         await delay(JOB_POLL_INTERVAL_MS)
         current = await loadAuditExportJob(token, created.id)
         setJob(current)
-        if (current.status === 'DONE' || current.status === 'FAILED') return
+        if (current.status === 'DONE' || current.status === 'FAILED') {
+          void refreshRecentJobs()
+          return
+        }
       }
     } catch (error) {
       setJobError(describeError(error))
@@ -125,6 +160,29 @@ export function AuditView({ token }: { token: string }) {
     {jobError && <StatusMessage>{jobError}</StatusMessage>}
     {job?.status === 'FAILED' && job.last_error && <StatusMessage>{job.last_error}</StatusMessage>}
     {exportError && <StatusMessage>{exportError}</StatusMessage>}
+    <div className="audit-history">
+      <div className="audit-history-head">
+        <h3>最近导出任务</h3>
+        <button className="button button-secondary" type="button" onClick={() => void refreshRecentJobs()} disabled={recentLoading}><RefreshCw size={15} />刷新任务</button>
+      </div>
+      {recentError && <StatusMessage>{recentError}</StatusMessage>}
+      {recentLoading ? <p className="audit-history-empty">正在读取导出任务…</p> : recentJobs.length ? (
+        <div className="audit-history-list">
+          <div className="audit-history-row audit-history-row-head"><span>时间</span><span>格式</span><span>状态</span><span>结果</span><span>操作</span></div>
+          {recentJobs.map((item) => (
+            <div className="audit-history-row" key={item.id}>
+              <span>{new Date(item.created_at).toLocaleString()}</span>
+              <span>{item.result ? item.result.format.toUpperCase() : '—'}</span>
+              <span>{jobStatusLabel[item.status]}{item.attempts > 1 ? ` · 第 ${item.attempts} 次` : ''}</span>
+              <span>{item.result ? `${item.result.rows} 行 · ${formatBytes(item.result.size_bytes)}` : item.last_error ?? '—'}</span>
+              <span>{item.status === 'DONE' && item.result?.download_url
+                ? <button className="button button-secondary" type="button" onClick={() => void downloadRecentJob(item)}><Download size={14} />下载</button>
+                : <span className="muted">—</span>}</span>
+            </div>
+          ))}
+        </div>
+      ) : <p className="audit-history-empty">还没有后台导出任务。需要超过 5000 条记录时，用上方按钮生成。</p>}
+    </div>
     <form className="audit-filter-bar" onSubmit={applyFilters}>
       <label>操作动作 action<input value={actionInput} onChange={(event) => setActionInput(event.target.value)} maxLength={64} list="audit-actions" placeholder="例如：REFUND" /><datalist id="audit-actions">{KNOWN_ACTIONS.map((action) => <option value={action} key={action} />)}</datalist></label>
       <label>资源类型 resource_type<input value={resourceTypeInput} onChange={(event) => setResourceTypeInput(event.target.value)} maxLength={64} list="audit-resource-types" placeholder="例如：redeem_code" /><datalist id="audit-resource-types">{RESOURCE_TYPES.map((type) => <option value={type} key={type} />)}</datalist></label>
@@ -179,6 +237,20 @@ function describeBackgroundJob(job: AuditExportJob) {
     default:
       return ''
   }
+}
+
+const jobStatusLabel: Record<AuditExportJob['status'], string> = {
+  PENDING: '排队中',
+  RUNNING: '生成中',
+  DONE: '可下载',
+  FAILED: '失败',
+}
+
+function formatBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 function formatTime(value: string) {

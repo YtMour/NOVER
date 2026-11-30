@@ -40,13 +40,14 @@ export function WebhooksView({ token, canManage }: { token: string; canManage: b
   const [busy, setBusy] = useState('')
   const [revealedSecret, setRevealedSecret] = useState('')
   const [deliveryFilter, setDeliveryFilter] = useState('')
+  const [endpointFilter, setEndpointFilter] = useState('')
 
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
       const [endpointData, deliveryData] = await Promise.all([
         loadWebhookEndpoints(token),
-        loadWebhookDeliveries(token, '', deliveryFilter),
+        loadWebhookDeliveries(token, endpointFilter, deliveryFilter),
       ])
       setEndpoints(endpointData.items)
       setDeliveries(deliveryData.items)
@@ -56,7 +57,7 @@ export function WebhooksView({ token, canManage }: { token: string; canManage: b
     } finally {
       setLoading(false)
     }
-  }, [token, deliveryFilter])
+  }, [token, deliveryFilter, endpointFilter])
 
   useEffect(() => {
     void refresh()
@@ -125,6 +126,7 @@ export function WebhooksView({ token, canManage }: { token: string; canManage: b
         enabled: !endpoint.enabled,
         description: endpoint.description,
       })
+      toast.push('success', endpoint.enabled ? '端点已停用，排队中的投递已取消' : '端点已启用，新事件会重新开始投递')
       await refresh()
     } catch (failure) {
       setError(describeError(failure))
@@ -284,6 +286,7 @@ export function WebhooksView({ token, canManage }: { token: string; canManage: b
                 <td className="webhook-actions">
                   {canManage ? (
                     <>
+                      <button type="button" className="ghost-button" onClick={() => { setEndpointFilter(endpoint.id); document.getElementById('webhook-deliveries')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }}>投递</button>
                       <button type="button" className="ghost-button" disabled={busy === endpoint.id} onClick={() => void test(endpoint)}><Send size={14} />测试</button>
                       <button type="button" className="ghost-button" disabled={busy === endpoint.id} onClick={() => void toggleEndpoint(endpoint)}>{endpoint.enabled ? '停用' : '启用'}</button>
                       <button type="button" className="ghost-button" onClick={() => startEdit(endpoint)}>编辑</button>
@@ -299,16 +302,23 @@ export function WebhooksView({ token, canManage }: { token: string; canManage: b
         </table>
       </div>
 
-      <div className="webhook-deliveries">
+      <div className="webhook-deliveries" id="webhook-deliveries">
         <div className="section-heading">
           <h3>最近投递</h3>
-          <label className="webhook-filter">
-            状态
-            <select value={deliveryFilter} onChange={(event) => setDeliveryFilter(event.target.value)}>
-              <option value="">全部</option>
-              {Object.entries(webhookStatusLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
+          <div className="webhook-delivery-filters">
+            {endpointFilter && (
+              <button type="button" className="webhook-filter-chip" onClick={() => setEndpointFilter('')}>
+                端点：{endpoints.find((item) => item.id === endpointFilter)?.name ?? '已删除'} ×
+              </button>
+            )}
+            <label className="webhook-filter">
+              状态
+              <select value={deliveryFilter} onChange={(event) => setDeliveryFilter(event.target.value)}>
+                <option value="">全部</option>
+                {Object.entries(webhookStatusLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+          </div>
         </div>
         <div className="webhook-table-wrap">
           <table className="webhook-table">

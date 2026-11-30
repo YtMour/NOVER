@@ -5352,3 +5352,19 @@ p {
   .webhook-form-grid { grid-template-columns: 1fr; }
   .webhook-secret-banner { flex-direction: column; align-items: flex-start; }
 }
+/* v0.9.2 audit export history + webhook endpoint linkage */
+.audit-history { margin: 0 0 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--white); }
+.audit-history-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+.audit-history-head h3 { margin: 0; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; }
+.audit-history-list { display: flex; flex-direction: column; }
+.audit-history-row { display: grid; grid-template-columns: 160px 70px 110px minmax(0, 1fr) 90px; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+.audit-history-row:last-child { border-bottom: 0; }
+.audit-history-row-head { color: var(--muted); font-size: 11px; }
+.audit-history-empty { margin: 0; color: var(--muted); font-size: 12px; }
+.audit-history-row .button { padding: 4px 8px; font-size: 12px; }
+.webhook-delivery-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.webhook-filter-chip { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+@media (max-width: 760px) {
+  .audit-history-row { grid-template-columns: 1fr 1fr; row-gap: 6px; }
+  .audit-history-row-head { display: none; }
+}

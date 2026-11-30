@@ -24,6 +24,12 @@ export type AuditExportJob = {
   attempts: number
   last_error: string | null
   result: AuditExportJobResult | null
+  created_at: string
+}
+
+export type AuditExportJobList = {
+  items: AuditExportJob[]
+  limit: number
 }
 
 export type AuditExportJobCreateInput = {
@@ -91,4 +97,30 @@ export async function downloadAuditExportJob(token: string, job: AuditExportJob)
     contentType: response.headers.get('Content-Type') ?? '',
     format,
   }
+}
+
+const jobSchema = z.object({
+  id: z.string(),
+  status: z.enum(['PENDING', 'RUNNING', 'DONE', 'FAILED']),
+  attempts: z.number(),
+  last_error: z.string().nullable(),
+  result: z
+    .object({
+      rows: z.number(),
+      size_bytes: z.number(),
+      format: z.enum(['csv', 'json']),
+      expires_at: z.string(),
+      download_url: z.string().optional(),
+    })
+    .nullable(),
+  created_at: z.string(),
+})
+
+const jobListSchema = z.object({ items: z.array(jobSchema), limit: z.number() })
+
+/** 读取当前租户最近的异步导出任务，刷新页面后仍可继续下载。 */
+export function listAuditExportJobs(token: string, limit = 10): Promise<AuditExportJobList> {
+  return request<AuditExportJobList>(`/api/v1/${OPERATOR_API_PATH}/audit-exports?limit=${limit}`, {
+    headers: withBearer(token),
+  }).then((payload) => jobListSchema.parse(payload))
 }
