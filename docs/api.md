@@ -80,6 +80,16 @@ Prometheus 文本格式（`text/plain; version=0.0.4`），包含：
 
 详情不存在、已下架或租户空间不可用时返回 `404 product_not_found` / `space_not_found`。
 
+目录列表（`GET /api/v1/products` 与 `GET /api/v1/spaces/{slug}/products`）支持查询参数：
+
+| 参数 | 取值 | 说明 |
+| --- | --- | --- |
+| `q` | 1–60 字符 | 匹配商品名称与短描述，`%`、`_`、`\` 按字面转义 |
+| `sort` | `latest`（默认）/ `name` | 最新按 `published_at DESC NULLS LAST, created_at DESC`；名称按 `name ASC` |
+| `update_policy` | `LIFETIME` / `TILL_DATE` / `CURRENT_ONLY` | 精确过滤 |
+
+非法 `q` 长度、`sort` 或 `update_policy` 返回 `400 invalid_product_filter`；响应仍为商品数组，不分页。
+
 ## 4. 兑换与交付
 
 ### `POST /api/v1/redeem`
@@ -447,6 +457,28 @@ GET /api/v1/cp-7f3c/system/status
 
 消息响应：`{id, author_kind:"BUYER"|"OPERATOR", author_label, body, created_at}`。`buyer_label` 只包含权益 ID 后缀，不存邮箱或订单信息。创建、回复与状态变更写入租户审计：`TICKET_CREATED`、`TICKET_REPLIED`、`TICKET_STATUS_CHANGED`（`resource_type='support_ticket'`）。
 
+**SLA 与附件（v0.7.0）**：工单响应增加 `first_response_due`、`resolve_due`、`first_responded_at`（创建时快照 24h 首响 / 72h 解决，运营首次回复写入 `first_responded_at`）。详情响应额外返回 `attachments`，每条消息也带 `attachments`。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/support/tickets/{ticketID}/attachments` | 买家上传，multipart 字段 `file`；≤10 MiB；PNG/JPEG/PDF/TXT/ZIP；每单最多 10 个；限流 10 次/小时/凭证 |
+| `GET` | `/api/v1/support/attachments/{attachmentID}` | 买家下载，返回值流与 `Content-Disposition`；不缓存 |
+| `POST` | `/api/v1/cp-7f3c/support/tickets/{ticketID}/attachments` | 运营上传，`support.manage`；限流 30 次/小时/会话 |
+| `GET` | `/api/v1/cp-7f3c/support/attachments/{attachmentID}` | 运营下载，`support.read`；租户隔离 |
+
+附件错误码：`invalid_attachment`(400)、`attachment_too_large`(413)、`attachment_type_unsupported`(415)、`attachment_limit_reached`(409)、`ticket_closed`(409)。附件保存在本地私有存储（`STORAGE_DIR` 的 `tenants/{tenant_id}/support/{ticket_id}/{attachment_id}`），原文件名只作展示，不进入存储路径。
+
+### 5.6 运营通知中心
+
+站内通知由数据库触发器产生，覆盖新工单、买家回复、Webhook 退款收权与下载失败；不做外发，不发邮件。
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/cp-7f3c/notifications?unread_only=true&limit=&offset=` | `activity.read` | `{items, total, unread, limit, offset, has_more}`，按时间倒序 |
+| `POST` | `/api/v1/cp-7f3c/notifications/read` | `activity.read` | `{ids?: string[], all?: boolean}`；`all=true` 或省略 ids 标记全部已读；返回 `{unread}` |
+
+通知结构：`{id, kind, title, body, resource_type, resource_id, read_at, created_at}`。`kind` 取值 `TICKET_CREATED`、`TICKET_REPLIED`、`REFUND_APPLIED`、`DOWNLOAD_FAILED`；`resource_type` 为 `support_ticket`、`refund_order` 或 `download_event`。已读只写 `read_at`，不删除记录。`unread_only=true` 时 `total` 等于 `unread`，否则为该租户全部通知数；`POST` 空请求体返回 `invalid_json`。
+
 ## 6. 状态与错误码
 
 | 类别 | 值 |
@@ -458,7 +490,7 @@ GET /api/v1/cp-7f3c/system/status
 | 注册申请 | `PENDING` / `REVIEWING` / `APPROVED` / `REJECTED` |
 | 售后工单 | `OPEN` / `PENDING` / `RESOLVED` / `CLOSED`（优先级 `LOW` / `NORMAL` / `HIGH`） |
 
-高频错误码：`operator_auth_required`、`operator_permission_required`、`rate_limited`、`invalid_code_format`、`code_expired`、`code_not_refundable`、`release_in_use`、`asset_immutable`、`delivery_asset_required`、`download_limit_reached`、`invalid_pagination`、`invalid_member`、`member_exists`、`member_not_found`、`member_self_forbidden`、`member_owner_protected`、`invalid_password`、`invalid_current_password`、`session_not_found`、`invalid_audit_filter`、`invalid_invitation`、`invitation_expired`、`invitation_used`、`invalid_mfa_code`、`mfa_challenge_invalid`、`mfa_already_enabled`、`mfa_setup_required`、`mfa_not_enabled`、`invalid_download_filter`、`invalid_webhook_payload`、`invalid_signature`、`webhook_timestamp_invalid`、`refund_webhook_disabled`。
+高频错误码：`operator_auth_required`、`operator_permission_required`、`rate_limited`、`invalid_code_format`、`code_expired`、`code_not_refundable`、`release_in_use`、`asset_immutable`、`delivery_asset_required`、`download_limit_reached`、`invalid_pagination`、`invalid_member`、`member_exists`、`member_not_found`、`member_self_forbidden`、`member_owner_protected`、`invalid_password`、`invalid_current_password`、`session_not_found`、`invalid_audit_filter`、`invalid_invitation`、`invitation_expired`、`invitation_used`、`invalid_mfa_code`、`mfa_challenge_invalid`、`mfa_already_enabled`、`mfa_setup_required`、`mfa_not_enabled`、`invalid_download_filter`、`invalid_webhook_payload`、`invalid_signature`、`webhook_timestamp_invalid`、`refund_webhook_disabled`、`invalid_ticket_input`、`invalid_ticket_status`、`invalid_ticket_priority`、`ticket_not_found`、`ticket_closed`、`invalid_attachment`、`attachment_too_large`、`attachment_type_unsupported`、`attachment_limit_reached`、`invalid_product_filter`。
 
 权限点：`product.read`、`product.write`、`product.publish`、`fulfillment.write`、`code.issue`、`code.manage`、`activity.read`、`member.read`、`member.manage`、`audit.read`、`application.read`、`application.review`、`settings.read`、`settings.manage`、`support.read`、`support.manage`。OWNER 与 ADMIN 拥有成员管理与审计日志权限；售后工单对 OWNER / ADMIN / FULFILLMENT 开放回复与状态管理，EDITOR 与 ANALYST 只读。
 

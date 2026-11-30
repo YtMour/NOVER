@@ -12,6 +12,7 @@ import { AuditView } from './AuditView'
 import { MembersAdminView } from './MembersAdminView'
 import { DownloadTraceView } from '../downloads/DownloadTraceView'
 import { SupportView } from '../support/SupportView'
+import { NotificationBell } from '../notifications/NotificationBell'
 import { applicationStatusLabel, productStatusLabel, roleLabel } from './labels'
 import { describeError } from '../../lib/errors'
 
@@ -261,7 +262,7 @@ export function AdminPage() {
           <div className="eyebrow"><span className="eyebrow-line" /> OPERATOR CONSOLE</div>
           <h1 className="page-title">运营工作台</h1>
         </div>
-        <div className="operator-session"><div><span>{session.data?.username} · 当前空间</span><strong>{session.data?.tenant_name} · {roleLabel(session.data?.role)}</strong></div><button className="icon-button" title="退出运营账号" aria-label="退出运营账号" onClick={() => void disconnect()}><LockKeyhole size={18} aria-hidden="true" /></button></div>
+        <div className="operator-session"><div><span>{session.data?.username} · 当前空间</span><strong>{session.data?.tenant_name} · {roleLabel(session.data?.role)}</strong></div><NotificationBell token={adminToken} onNavigate={navigateView} /><button className="icon-button" title="退出运营账号" aria-label="退出运营账号" onClick={() => void disconnect()}><LockKeyhole size={18} aria-hidden="true" /></button></div>
       </div>
 
       <nav className="admin-view-tabs" aria-label="运营功能">

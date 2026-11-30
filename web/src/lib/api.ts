@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Delivery, DownloadTicket, Meta, Product, ProductList, RedeemResponse } from '../types'
+import type { Delivery, DownloadTicket, Meta, Product, ProductFilter, ProductList, RedeemResponse } from '../types'
 
 export class ApiError extends Error {
   constructor(message: string, readonly code: string, readonly status: number, readonly retryAfter?: number) {
@@ -65,8 +65,34 @@ export function loadMeta() {
   return request<Meta>('/api/v1/meta')
 }
 
-export function loadPublicProducts(spaceSlug?: string) {
-  return request<ProductList>(spaceSlug ? `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/products` : '/api/v1/products')
+/**
+ * 公开目录筛选参数（v0.7.0）。q 上限与后端一致为 60 字符，排序与更新策略走白名单，
+ * 这样前端永远不会把明显非法的参数送到服务端。
+ */
+const productFilterSchema = z.object({
+  q: z.string().trim().max(60).optional(),
+  sort: z.enum(['latest', 'name']).optional(),
+  updatePolicy: z.enum(['LIFETIME', 'TILL_DATE', 'CURRENT_ONLY']).optional(),
+})
+
+/** 商品目录查询：space 为空时用默认租户的公开目录。 */
+export type ProductQuery = ProductFilter & { space?: string }
+
+/** 公开商品目录（GET /api/v1/products 或 GET /api/v1/spaces/{slug}/products）。 */
+export function fetchProducts({ space, q, sort, updatePolicy }: ProductQuery = {}) {
+  const params = new URLSearchParams()
+  const parsed = productFilterSchema.parse({ q, sort, updatePolicy })
+  if (parsed.q) params.set('q', parsed.q)
+  if (parsed.sort) params.set('sort', parsed.sort)
+  if (parsed.updatePolicy) params.set('update_policy', parsed.updatePolicy)
+  const query = params.toString()
+  const path = space ? `/api/v1/spaces/${encodeURIComponent(space)}/products` : '/api/v1/products'
+  return request<ProductList>(query ? `${path}?${query}` : path)
+}
+
+/** 兼容旧调用点：只传空间时等价于未筛选的目录。 */
+export function loadPublicProducts(spaceSlug?: string, filter?: ProductFilter) {
+  return fetchProducts({ ...filter, space: spaceSlug })
 }
 
 /** 公开商品详情：不存在或已下架时后端返回 404 product_not_found。 */

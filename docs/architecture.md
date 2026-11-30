@@ -24,7 +24,7 @@ Browser
                     ├── PostgreSQL
                     ├── Redis（按需）
                     ├── private-assets 本地卷（MVP）
-                    └── S3 兼容私有对象存储（后续）
+                    └── S3 兼容私有对象存储（可选备用，默认使用本地卷）
 ```
 
 ### 部署与租户模型
@@ -117,7 +117,7 @@ server/
   internal/platform/
     db/                 PostgreSQL 连接和迁移
     cache/              Redis 接口和内存实现
-    storage/            S3 接口
+    storage/           本地卷与可选 S3 适配
     clock/              可测试时间源
 ```
 
@@ -186,10 +186,19 @@ refund_webhook_events
 support_tickets
   id, tenant_id, entitlement_id, product_id, category(DOWNLOAD/LICENSE/REFUND/OTHER),
   subject, status(OPEN/PENDING/RESOLVED/CLOSED), priority, buyer_label, requester,
+  first_response_due, resolve_due, first_responded_at,
   last_message_at, created_at, updated_at
+
+support_ticket_attachments
+  id, tenant_id, ticket_id, message_id, author_kind(BUYER/OPERATOR), file_name,
+  content_type, size_bytes, storage_key, created_at
 
 support_ticket_messages
   id, tenant_id, ticket_id, author_kind(BUYER/OPERATOR), author_label, body, created_at
+
+operator_notifications
+  id, tenant_id, kind(TICKET_CREATED/TICKET_REPLIED/REFUND_APPLIED/DOWNLOAD_FAILED),
+  title, body, resource_type, resource_id, read_at, created_at
 
 admin_events
   id, tenant_id, actor, action, resource_type, resource_id, metadata_json, created_at
@@ -208,6 +217,8 @@ platform_settings
 商品版本以 SemVer 记录在 `product_releases` 中。交付文件通过 `assets.release_id` 绑定版本草稿；只有商品已发布且该版本至少有一个文件时才能发布。交付查询返回通用文件、权益起始版本，以及按权益更新策略允许的后续已发布版本。更新策略在兑换码签发时从商品快照，兑换时复制到权益：`LIFETIME` 为起始版本+之后所有已发布版本，`TILL_DATE` 额外要求发布时点不晚于 `update_until`，`CURRENT_ONLY` 仅起始版本；起始版本本身始终可见。已被兑换码引用的发布版本不能撤回，避免既有权益失去基线。
 
 v0.6.0 新增三组运营数据：退款 Webhook 台账（`refund_webhook_events`，`event_id` 唯一即幂等键，记录 APPLIED/IGNORED/DUPLICATE/FAILED 与原始载荷）、售后工单（`support_tickets` + 追加式消息，按租户与权益索引）、下载追踪（票据与下载事件上的 `marker` 与 `request_id`）。退款来源同时写入 `redeem_codes.refund_source`（`MANUAL` / `WEBHOOK`），手工与自动退款共用同一收权语义：码 `REFUNDED`、权益 `REVOKED`、交付立即失效。
+
+v0.7.0 在工单上增加 SLA 快照（`first_response_due` 24h、`resolve_due` 72h，运营首响写 `first_responded_at`）与附件表；附件二进制保存在本地私有卷，数据库只存元数据与对象键，原文件名仅作展示。运营站内通知由数据库触发器写入 `operator_notifications`（工单创建、买家回复、Webhook 退款收权、下载失败），不做外发，已读只写 `read_at`。
 
 实际建表时需要加唯一约束：
 
@@ -297,7 +308,7 @@ migrate     迁移状态/应用命令（Compose ops profile，按需运行）
 
 `web` 与 `console` 各自包含 Nginx 静态服务和 `/api` 反向代理。两个静态镜像独立构建；用户端镜像不包含运营页面。Compose 当前仅绑定到 loopback，不包含公网 TLS 终止。
 
-MVP 使用 `private-assets` Docker 卷，适合单实例功能验证。后续可增加 Redis 和 S3/MinIO profile；所有对象数据始终保持在 Git 之外。
+MVP 使用 `private-assets` Docker 卷保存文件，应用数据库只记录对象键和元数据。后续可增加 Redis 和 S3/MinIO profile；所有对象数据始终保持在 Git 之外。本地存储是长期默认与唯一必需后端；S3/MinIO 仅作为可选备用适配，按需启用，不做双写、不阻塞升级。
 
 ## 10. 已实现与待实现
 
@@ -316,8 +327,12 @@ MVP 使用 `private-assets` Docker 卷，适合单实例功能验证。后续可
 | 手工退款与权益收回 | 已实现；记录来源/原因/时间 |
 | 外部退款 Webhook | 已实现（HMAC 验签、`event_id` 幂等、未知单号留痕、按订单号收权） |
 | 售后工单 | 已实现（买家发起/回复，运营回复/改状态/优先级，审计留痕） |
+| 工单附件与 SLA | 已实现（本地私有存储、10 MiB/类型白名单/每单 10 个、24h 首响与 72h 解决截止） |
+| 运营通知中心 | 已实现（数据库触发器写入站内通知、未读数与全部已读，不外发） |
 | 下载追踪与买家下载历史 | 已实现（追踪码 + 请求 ID，按租户/权益查询） |
 | 权益更新提示 | 已实现（交付响应列出权益范围内更新版本） |
+| 公开目录搜索与筛选 | 已实现（服务端 q/sort/update_policy，前端防抖与 URL 同步） |
+| 对象存储（S3/MinIO） | 可选备用，默认本地卷；本版本不引入对象存储依赖 |
 | 成员管理、改密与会话管理 | 已实现；MFA、邀请设密、全设备策略待完善 |
 | TOTP 两步验证与恢复码 | 已实现（可选启用，secret 加密存储） |
 | 一次性邀请与管理员重置密码 | 已实现；邮件发送与邀请备注待补 |
@@ -330,6 +345,6 @@ MVP 使用 `private-assets` Docker 卷，适合单实例功能验证。后续可
 | 维护清理命令（会话/票据/权益/孤儿文件） | 已实现；自动调度待接入 |
 | 结构化访问日志、请求 ID 与构建信息 | 已实现 |
 | CI、跨平台 QA 与一键验证 | 已实现 |
-| S3 对象存储和文件扫描 | 待实现 |
+| S3 对象存储和文件扫描 | 可选备用（默认本地存储）；对象存储按需适配 |
 | 凭证暂停、恢复、撤销及活动记录 | 已实现 |
 | 退款与审计 | 手工退款（权益立即失效并留痕）、租户审计日志查询已实现；外部平台退款同步、审计导出与备份恢复待实现 |

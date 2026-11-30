@@ -89,6 +89,7 @@ func (a *App) Handler() http.Handler {
 			r.With(a.requirePermission(permissionActivityRead)).Get("/activity", a.adminActivity)
 			a.mountOperatorDownloadRoutes(r)
 			a.mountOperatorSupportRoutes(r)
+			a.mountOperatorNotificationRoutes(r)
 			r.With(a.requirePermission(permissionProductWrite)).Post("/products", a.createProduct)
 			r.With(a.requirePermission(permissionProductWrite)).Put("/products/{productID}", a.updateProduct)
 			r.With(a.requirePermission(permissionProductPublish)).Post("/products/{productID}/status", a.updateProductStatus)

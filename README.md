@@ -80,6 +80,7 @@ ReactBits 是可复制组件参考集合，不是本项目依赖的运行时包�
 - [2026-11-19 v0.4.0 审计](docs/audit-2026-11-19-v0.4.0.md)：MFA、邀请、重置、指标与体验打磨
 - [2026-11-19 v0.5.0 审计](docs/audit-2026-11-19-v0.5.0.md)：本地升级、迁移状态、集成测试与验证体验
 - [2026-11-30 v0.6.0 审计](docs/audit-2026-11-30-v0.6.0.md)：售后工单、外部退款 Webhook、下载追踪与更新提示
+- [2026-11-30 v0.7.0 审计](docs/audit-2026-11-30-v0.7.0.md)：工单附件与 SLA、站内通知中心、目录搜索与筛选
 - [CHANGELOG](CHANGELOG.md)：版本变更记录
 
 ## 当前状态
@@ -95,6 +96,8 @@ MVP 已包含 Go API、两个独立 React 前端、PostgreSQL schema 和 Docker 
 2026-11-19 发布 v0.5.0：新增 `nover-migrate` 迁移 CLI（status/apply/json）与 Compose `ops` migrate 服务；控制台“部署设置 → 系统状态”展示版本、迁移 applied/pending/latest、数据库延迟与存储可写性；新增本地升级/回滚脚本 `scripts/ops/upgrade.ps1`（自动备份、镜像记录、就绪等待与摘要）；Compose 为 web/console 增加健康检查与 API 就绪依赖；验证脚本支持 JSON 报告与真实数据库集成测试，CI 新增 PostgreSQL 集成测试 job；用户端/控制台显示版本号并补齐升级体验。
 
 2026-11-30 发布 v0.6.0「可运营 · 可信交付」：买家可在交付页直接发起售后工单并查看对话，运营在控制台「售后工单」按状态筛选、回复和调整优先级；外部平台退款可通过 HMAC 签名的 `POST /api/v1/integrations/refunds` Webhook 自动收权，与手工退款共用 `MANUAL` / `WEBHOOK` 来源与幂等台账；交付下载新增追踪码（`X-Download-Marker`）、买家下载历史与运营「下载追踪」视图，并在交付页列出权益范围内的版本更新。
+
+2026-11-30 发布 v0.7.0「自助与触达」：工单支持附件（截图/日志，本地私有存储，10 MiB/类型白名单/每单 10 个）与首响/解决 SLA，控制台标出逾期；新增租户站内通知中心，工单创建、买家回复、Webhook 退款与下载失败产生通知，顶栏铃铛显示未读数；公开目录支持服务端搜索、排序与按更新策略筛选。本版本继续使用本地存储，S3/MinIO 仅作为后续可选备用适配。
 
 ## 本地运行
 
@@ -177,7 +180,7 @@ $env:TEST_STORAGE_DIR = "D:\NOVER\tmp\integration-storage"
 | `GET` | `/readyz` | 数据库就绪检查 |
 | `GET` | `/api/v1/meta` | 公开版本、提交、环境与 schema_version |
 | `GET` | `/metrics` | Prometheus 文本指标（请求/运行时长/构建信息） |
-| `GET` | `/api/v1/products` | 首页和商品详情页使用的公开商品目录 |
+| `GET` | `/api/v1/products` | 首页和商品详情页使用的公开商品，支持 `q`/`sort`/`update_policy` 筛选 |
 | `GET` | `/api/v1/products/{productID}` | 公开商品详情（结构化资料、图片、更新策略） |
 | `GET` | `/api/v1/spaces/{slug}/products` | 指定商户的公开商品目录；图片路由同样带空间前缀 |
 | `GET` | `/api/v1/spaces/{slug}/products/{productID}` | 指定商户空间的商品详情 |
@@ -201,6 +204,8 @@ $env:TEST_STORAGE_DIR = "D:\NOVER\tmp\integration-storage"
 | `GET` | `/api/v1/cp-7f3c/downloads` | 下载追踪（按 marker/权益筛选，需 `activity.read`） |
 | `GET` | `/api/v1/cp-7f3c/support/tickets` | 租户售后工单分页与状态计数（需 `support.read`） |
 | `GET/PATCH` | `/api/v1/cp-7f3c/support/tickets/{id}` | 工单详情、运营回复与状态/优先级更新（回复/更新需 `support.manage`） |
+| `GET/POST` | `/api/v1/cp-7f3c/support/tickets/{id}/attachments`、`/support/attachments/{id}` | 运营上传/下载工单附件（本地私有存储，需 `support.manage`） |
+| `GET/POST` | `/api/v1/cp-7f3c/notifications[...]` | 站内通知列表、未读数与标记已读（需 `activity.read`） |
 | `GET/POST` | `/api/v1/cp-7f3c/applications[...]` | 查看与审核加入申请 |
 | `GET/PUT` | `/api/v1/cp-7f3c/settings` | 保存部署拓扑和路由规划 |
 | `GET` | `/api/v1/cp-7f3c/system/status` | 版本、迁移状态、数据库延迟与存储健康 |
@@ -219,7 +224,7 @@ $env:TEST_STORAGE_DIR = "D:\NOVER\tmp\integration-storage"
 | `GET` | `/api/v1/delivery/downloads` | 当前权益的下载历史与追踪码 |
 | `POST` | `/api/v1/assets/{id}/ticket` | 签发 5 分钟下载票据 |
 | `GET` | `/api/v1/downloads/{ticket}` | 下载私有文件 |
-| `POST/GET` | `/api/v1/support/tickets[...]` | 买家创建/查看/回复售后工单（交付凭证鉴权） |
+| `POST/GET` | `/api/v1/support/tickets[...]` | 买家创建/查看/回复售后工单、上传/下载附件（交付凭证鉴权） |
 | `POST` | `/api/v1/integrations/refunds` | 外部平台退款 Webhook（`REFUND_WEBHOOK_SECRET` 签名，未配置时 404） |
 
 运营 API 使用登录返回的 `Authorization: Bearer <operator-session>`；会话同时绑定数据库用户、成员关系与租户，退出会在服务端撤销。开发环境首次启动会把 `admin/admin` 初始化为默认空间的 `OWNER + PLATFORM_OWNER`；生产环境必须替换引导凭证和 `OPERATOR_TOKEN_KEY`，并启用 HTTPS、MFA 与密钥轮换。

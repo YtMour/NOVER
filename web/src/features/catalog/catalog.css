@@ -1,0 +1,157 @@
+/*
+ * v0.7.0 公开目录筛选：搜索框、排序下拉与更新策略胶囊。
+ * 只使用现有主题 token（--ink / --muted / --line / --white / --blue-action /
+ * --border-strong / --focus-ring-soft），浅色与暗色自动跟随 [data-theme]。
+ */
+
+.catalog-filterbar {
+    align-items: stretch;
+    row-gap: 10px;
+}
+
+.catalog-filterbar-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 320px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.catalog-sort {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    flex: none;
+    min-height: 42px;
+    padding: 0 11px;
+    color: var(--muted);
+    background: var(--white);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    transition: border-color .2s, box-shadow .2s;
+}
+
+.catalog-sort:focus-within {
+    border-color: var(--blue-action);
+    box-shadow: 0 0 0 3px var(--focus-ring-soft);
+}
+
+.catalog-sort-label {
+    color: var(--muted);
+    letter-spacing: .04em;
+    font-size: 11px;
+    line-height: 1;
+}
+
+.catalog-sort select {
+    min-width: 92px;
+    padding: 0;
+    color: var(--ink);
+    background: transparent;
+    border: 0;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.2;
+}
+
+.catalog-sort select:focus,
+.catalog-sort select:focus-visible {
+    outline: none;
+}
+
+.catalog-policy {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.catalog-policy-pill {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 0 12px;
+    color: var(--muted);
+    background: var(--white);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color .2s, background-color .2s, border-color .2s;
+}
+
+.catalog-policy-pill:hover {
+    color: var(--ink);
+    border-color: var(--border-strong);
+}
+
+.catalog-policy-pill.is-active {
+    color: var(--white);
+    background: var(--blue-action);
+    border-color: var(--blue-action);
+}
+
+.catalog-filter-reset {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    min-height: 32px;
+    padding: 0 11px;
+    color: var(--muted);
+    background: transparent;
+    border: 1px dashed var(--line);
+    border-radius: 999px;
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.catalog-filter-reset:hover {
+    color: var(--ink);
+    border-color: var(--border-strong);
+}
+
+@media(max-width:760px) {
+    /* 移动端搜索框独占一行，排序与策略在下一行换行显示。 */
+    .catalog-filterbar .catalog-search {
+        flex: 1 1 100%;
+        width: 100%;
+        max-width: none;
+    }
+
+    .catalog-filterbar-controls {
+        flex: 1 1 100%;
+    }
+
+    .catalog-sort,
+    .catalog-filter-reset {
+        flex: 1 1 auto;
+        justify-content: center;
+    }
+
+    .catalog-policy {
+        flex: 1 1 100%;
+        order: 3;
+    }
+
+    .catalog-policy-pill {
+        flex: 1 1 auto;
+        justify-content: center;
+        min-height: 34px;
+    }
+}
+
+@media(prefers-reduced-motion:reduce) {
+    .catalog-sort,
+    .catalog-policy-pill {
+        transition: none;
+    }
+}

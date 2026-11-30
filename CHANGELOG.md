@@ -2,6 +2,51 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.7.0] - 2026-11-30
+
+主题：自助与触达（工单附件与 SLA、站内通知中心、目录搜索）。
+
+### 工单附件与 SLA
+
+- 新增迁移 `0008_support_attachments_sla.sql`：工单增加 `first_response_due`（24h）、`resolve_due`（72h）、`first_responded_at`，历史工单自动回填；新增 `support_ticket_attachments`（级联随工单删除）。
+- 买家 `POST /api/v1/support/tickets/{id}/attachments`、运营 `POST /api/v1/cp-7f3c/support/tickets/{id}/attachments`：multipart 单文件 ≤10 MiB，允许 PNG/JPEG/PDF/TXT/ZIP，每单最多 10 个；买家限流 10 次/小时/凭证，运营 30 次/小时/会话。
+- 下载：买家 `GET /api/v1/support/attachments/{id}`（交付令牌鉴权）、运营 `GET /api/v1/cp-7f3c/support/attachments/{id}`（`support.read`），流式响应带 `Content-Disposition`、`nosniff`、`no-store`。
+- 存储继续使用 `STORAGE_DIR` 本地私有卷，键为 `tenants/{tenant_id}/support/{ticket_id}/{attachment_id}`；原文件名只作展示，不进入路径。
+- 工单详情返回 `attachments` 与每条消息的 `attachments`；运营首次回复写入 `first_responded_at`，控制台展示首响/解决截止与逾期标记。
+
+### 运营通知中心
+
+- 新增迁移 `0009_operator_notifications.sql`：`operator_notifications` 表 + 四个触发器（工单创建、买家回复、Webhook 退款收权、下载失败），只写站内通知，不做外发。
+- 新增 `GET /api/v1/cp-7f3c/notifications?unread_only=&limit=&offset=` 与 `POST /api/v1/cp-7f3c/notifications/read`（`activity.read`），返回未读数并支持按 ids 或全部标记已读。
+- 控制台顶栏新增铃铛：未读徽标（>99 显示 99+）、60 秒轮询、展开最近 10 条、点击跳转售后工单/下载追踪、全部已读。
+
+### 公开目录搜索
+
+- `GET /api/v1/products` 与 `/api/v1/spaces/{slug}/products` 支持 `q`（1–60 字符，名称+短描述，转义 `%`/`_`/`\`）、`sort=latest|name`、`update_policy` 白名单；非法值返回 `400 invalid_product_filter`。
+- 用户端目录页新增搜索框（300ms 防抖 + `?q=` 同步）、排序下拉、更新策略筛选与清空筛选；移动端搜索框独占一行。
+- `latest` 排序使用该商品最新 `PUBLISHED` 版本的 `published_at`（`NULLS LAST`），再按商品创建时间兜底；响应结构与可见性不变，不加分页。
+
+### 存储决定
+
+- 本版本继续以项目本地私有存储为唯一必需后端；S3/MinIO 仅作为后续可选备用适配写入路线图，不引入对象存储依赖、不做双写。镜像与 `STORAGE_DIR` 卷语义不变。
+
+### 测试与文档
+
+- 新增/扩展测试：附件文件名清洗、类型白名单、数量上限与 `Content-Disposition` 编码；集成测试覆盖上传→下载字节一致→关闭后拒绝→SLA 首响标记；通知触发器与已读接口集成测试；目录筛选参数与 SQL 参数化测试。
+- 版本号 `0.7.0`；README、API、架构、路线图、环境变量示例与 CHANGELOG 同步；新增 v0.7.0 审计。
+
+### 兼容性说明
+
+- 工单详情新增 `attachments`、SLA 字段；旧客户端可忽略。附件接口为新增路径，不影响既有调用。
+- 目录筛选为可选查询参数，不带参数时行为与 v0.6.0 一致（默认最新排序）。
+- 通知由触发器产生，不改变工单/退款/下载的既有响应与状态机。
+
+### 未包含
+
+- SMTP/IM/通用 Webhook 外发通知、通知偏好与投递重试。
+- S3/MinIO 适配、上传病毒扫描、工单自动分派与 SLA 可配置。
+- 买家账号体系、兑换码自助找回、多语言与租户品牌化。
+
 ## [0.6.0] - 2026-11-30
 
 主题：可运营 · 可信交付（售后工单、外部退款 Webhook、下载追踪与更新提示）。

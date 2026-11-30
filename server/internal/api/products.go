@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -377,4 +378,107 @@ func rewriteProductForSpace(item *product, slug string) {
 	for index := range item.Images {
 		item.Images[index].URL = "/api/v1/spaces/" + slug + "/products/" + item.ID + "/images/" + item.Images[index].ID
 	}
+}
+
+// Public catalog filtering (v0.7.0): q / sort / update_policy on
+// GET /api/v1/products and GET /api/v1/spaces/{slug}/products. The response
+// shape stays exactly as before ({items, space_name}); no pagination is added.
+const (
+	productSortLatest = "latest"
+	productSortName   = "name"
+	// maxProductQueryRunes caps the search text so a long query cannot turn into
+	// an expensive ILIKE scan; the public contract is 1-60 characters.
+	maxProductQueryRunes = 60
+)
+
+// productFilter is the parsed form of q/sort/update_policy. Zero values are
+// meaningful: an empty Query or UpdatePolicy means "no filter" and Sort
+// defaults to latest.
+type productFilter struct {
+	Query        string
+	Sort         string
+	UpdatePolicy string
+}
+
+// errInvalidProductFilter marks any rejected q/sort/update_policy value; the
+// handlers translate it into 400 invalid_product_filter.
+var errInvalidProductFilter = errors.New("invalid product filter")
+
+// productUpdatePolicies is the exact whitelist accepted by the catalog filter;
+// it mirrors products_update_policy_check in migration 0003.
+var productUpdatePolicies = map[string]bool{"LIFETIME": true, "TILL_DATE": true, "CURRENT_ONLY": true}
+
+// parseProductFilter normalizes and validates the catalog query parameters.
+// Unknown sort/update_policy values and over-long q are rejected instead of
+// silently clamped so API clients get deterministic behavior.
+func parseProductFilter(r *http.Request) (productFilter, error) {
+	query := r.URL.Query()
+	filter := productFilter{Sort: productSortLatest}
+	if text := strings.TrimSpace(query.Get("q")); text != "" {
+		if utf8.RuneCountInString(text) > maxProductQueryRunes {
+			return productFilter{}, errInvalidProductFilter
+		}
+		filter.Query = text
+	}
+	switch sort := strings.ToLower(strings.TrimSpace(query.Get("sort"))); sort {
+	case "", productSortLatest:
+		filter.Sort = productSortLatest
+	case productSortName:
+		filter.Sort = productSortName
+	default:
+		return productFilter{}, errInvalidProductFilter
+	}
+	if policy := strings.ToUpper(strings.TrimSpace(query.Get("update_policy"))); policy != "" {
+		if !productUpdatePolicies[policy] {
+			return productFilter{}, errInvalidProductFilter
+		}
+		filter.UpdatePolicy = policy
+	}
+	return filter, nil
+}
+
+// likeEscaper neutralizes the three characters that make a LIKE/ILIKE pattern
+// special. Filter values are always bound as SQL parameters, so this only stops
+// a user typing "50%" from matching every product.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeLike(value string) string {
+	return likeEscaper.Replace(value)
+}
+
+func (filter productFilter) likePattern() string {
+	return "%" + escapeLike(filter.Query) + "%"
+}
+
+// productPublishedAtSQL resolves a product's publish timestamp from its latest
+// published release: products has no published_at column of its own and the
+// catalog ships no migration, so "latest" is derived from product_releases.
+const productPublishedAtSQL = `(SELECT r.published_at FROM product_releases r WHERE r.product_id=p.id AND r.tenant_id=p.tenant_id AND r.status='PUBLISHED' ORDER BY r.published_at DESC NULLS LAST, r.created_at DESC LIMIT 1)`
+
+// orderByClause implements sort=latest|name. created_at is only a tiebreaker so
+// the order stays deterministic when timestamps or names collide.
+func (filter productFilter) orderByClause() string {
+	if filter.Sort == productSortName {
+		return "p.name ASC, p.created_at DESC"
+	}
+	return productPublishedAtSQL + " DESC NULLS LAST, p.created_at DESC"
+}
+
+// publicProductsSQL builds the filtered public catalog query. Tenant scope and
+// the ACTIVE-only visibility rule are hard-coded here so this helper can only
+// narrow the result set, never widen it, and every value stays parameterized.
+func publicProductsSQL(tenantID string, filter productFilter) (string, []any) {
+	args := []any{tenantID}
+	conditions := []string{"p.tenant_id=$1", "p.status='ACTIVE'"}
+	if filter.Query != "" {
+		args = append(args, filter.likePattern())
+		placeholder := fmt.Sprintf("$%d", len(args))
+		conditions = append(conditions, "(p.name ILIKE "+placeholder+` ESCAPE '\' OR p.description ILIKE `+placeholder+` ESCAPE '\')`)
+	}
+	if filter.UpdatePolicy != "" {
+		args = append(args, filter.UpdatePolicy)
+		conditions = append(conditions, fmt.Sprintf("p.update_policy=$%d", len(args)))
+	}
+	return `SELECT p.id, ''::text, ''::text, ''::text, ''::text, ` + productListFieldsSQL +
+		` FROM products p WHERE ` + strings.Join(conditions, " AND ") + ` ORDER BY ` + filter.orderByClause(), args
 }

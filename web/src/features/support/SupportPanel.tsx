@@ -1,15 +1,23 @@
 import { useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp, LifeBuoy, RefreshCw, Send } from 'lucide-react'
+import { ChevronDown, ChevronUp, Download, LifeBuoy, Paperclip, RefreshCw, Send } from 'lucide-react'
 import { ApiError } from '../../lib/api'
 import {
+  SUPPORT_ATTACHMENT_ACCEPT,
+  SUPPORT_ATTACHMENT_MAX_BYTES,
   SUPPORT_CATEGORY_LABELS,
   SUPPORT_STATUS_LABELS,
   createSupportTicket,
+  formatSupportAttachmentSize,
   listSupportTickets,
   loadSupportTicketThread,
   replySupportTicket,
+  saveSupportAttachment,
+  uploadSupportAttachment,
+  validateSupportAttachment,
+  type SupportAttachment,
   type SupportCategory,
+  type SupportMessage,
   type SupportStatus,
   type SupportTicket,
   type SupportTicketInput,
@@ -20,6 +28,8 @@ import { useToast } from '../../components/Toast'
 
 // 售后支持面板：交付页内自包含的买家工单入口。
 // 只读当前 access_token 对应权益的工单，没有跨权益查询入口。
+// v0.7.0：创建/回复可附带单个附件，SLA 展示首次响应与解决截止时间；
+// 附件下载走带 Authorization 的 fetch + blob，不把 token 拼进 URL。
 // 视觉复用 .surface-panel / .stack-form / .asset-list 等既有类名，
 // 少量行内样式只引用主题 token，深浅色随 data-theme 切换。
 
@@ -62,6 +72,20 @@ const messageBodyStyle: CSSProperties = {
   whiteSpace: 'pre-wrap',
   overflowWrap: 'anywhere',
 }
+
+const attachmentRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  flexWrap: 'wrap',
+  padding: '6px 10px',
+  background: 'var(--surface-muted)',
+  border: '1px solid var(--line)',
+  borderRadius: '4px',
+  fontSize: '12px',
+}
+
+const fileInputStyle: CSSProperties = { marginTop: '8px', fontSize: '12px' }
 
 function formatTime(value: string) {
   if (!value) return '未知时间'
@@ -115,9 +139,17 @@ export function SupportPanel({ token }: { token: string }) {
   const [openTicketId, setOpenTicketId] = useState('')
   const [replyBody, setReplyBody] = useState('')
   const [replyError, setReplyError] = useState('')
+  const [createFile, setCreateFile] = useState<File | null>(null)
+  const [createFileError, setCreateFileError] = useState('')
+  const [replyFile, setReplyFile] = useState<File | null>(null)
+  const [replyFileError, setReplyFileError] = useState('')
+  const [downloadError, setDownloadError] = useState('')
+  const [downloadingID, setDownloadingID] = useState('')
   const subjectRef = useRef<HTMLInputElement>(null)
   const descriptionRef = useRef<HTMLTextAreaElement>(null)
   const replyRef = useRef<HTMLTextAreaElement>(null)
+  const createFileRef = useRef<HTMLInputElement>(null)
+  const replyFileRef = useRef<HTMLInputElement>(null)
 
   const tickets = useQuery({
     queryKey: ['support-tickets', token],
@@ -134,29 +166,60 @@ export function SupportPanel({ token }: { token: string }) {
   })
 
   const createMutation = useMutation({
-    mutationFn: (input: SupportTicketInput) => createSupportTicket(token, input),
-    onSuccess: async ({ ticket }) => {
+    mutationFn: async (input: { values: SupportTicketInput; file: File | null }) => {
+      const created = await createSupportTicket(token, input.values)
+      let uploadError = ''
+      if (input.file) {
+        try {
+          await uploadSupportAttachment(token, created.ticket.id, input.file)
+        } catch (error) {
+          uploadError = supportErrorText(error)
+        }
+      }
+      return { created, uploadError }
+    },
+    onSuccess: async ({ created, uploadError }) => {
       setSubject('')
       setDescription('')
       setCategory('DOWNLOAD')
-      setFormError('')
+      setFormError(uploadError ? `工单已提交，但附件上传失败：${uploadError}` : '')
+      setCreateFile(null)
+      setCreateFileError('')
+      if (createFileRef.current) createFileRef.current.value = ''
       setReplyBody('')
       setReplyError('')
-      setOpenTicketId(ticket.id)
+      setReplyFile(null)
+      setReplyFileError('')
+      if (replyFileRef.current) replyFileRef.current.value = ''
+      setOpenTicketId(created.ticket.id)
       notify({ kind: 'success', title: '工单已提交', message: '运营会在这里回复你，保持本页打开或稍后回来刷新即可。' })
       await queryClient.invalidateQueries({ queryKey: ['support-tickets', token] })
-      await queryClient.invalidateQueries({ queryKey: ['support-ticket', token, ticket.id] })
+      await queryClient.invalidateQueries({ queryKey: ['support-ticket', token, created.ticket.id] })
     },
     onError: (error) => setFormError(supportErrorText(error)),
   })
 
   const replyMutation = useMutation({
-    mutationFn: (input: { ticketID: string; message: string }) => replySupportTicket(token, input.ticketID, input.message),
-    onSuccess: async (_result, variables) => {
+    mutationFn: async (input: { ticketID: string; message: string; file: File | null }) => {
+      const result = await replySupportTicket(token, input.ticketID, input.message)
+      let uploadError = ''
+      if (input.file) {
+        try {
+          await uploadSupportAttachment(token, input.ticketID, input.file)
+        } catch (error) {
+          uploadError = supportErrorText(error)
+        }
+      }
+      return { result, ticketID: input.ticketID, uploadError }
+    },
+    onSuccess: async ({ ticketID, uploadError }) => {
       setReplyBody('')
-      setReplyError('')
+      setReplyError(uploadError ? `回复已发送，但附件上传失败：${uploadError}` : '')
+      setReplyFile(null)
+      setReplyFileError('')
+      if (replyFileRef.current) replyFileRef.current.value = ''
       notify({ kind: 'success', message: '回复已发送，运营会按顺序处理这张工单。' })
-      await queryClient.invalidateQueries({ queryKey: ['support-ticket', token, variables.ticketID] })
+      await queryClient.invalidateQueries({ queryKey: ['support-ticket', token, ticketID] })
       await queryClient.invalidateQueries({ queryKey: ['support-tickets', token] })
     },
     onError: (error) => setReplyError(supportErrorText(error)),
@@ -168,7 +231,64 @@ export function SupportPanel({ token }: { token: string }) {
   function toggleTicket(ticketID: string) {
     setReplyError('')
     setReplyBody('')
+    setReplyFile(null)
+    setReplyFileError('')
+    setDownloadError('')
+    if (replyFileRef.current) replyFileRef.current.value = ''
     setOpenTicketId((current) => (current === ticketID ? '' : ticketID))
+  }
+
+  function pickCreateFile(file: File | null) {
+    setCreateFile(file)
+    setCreateFileError(file ? validateSupportAttachment(file) : '')
+  }
+
+  function pickReplyFile(file: File | null) {
+    setReplyFile(file)
+    setReplyFileError(file ? validateSupportAttachment(file) : '')
+  }
+
+  async function downloadAttachment(attachment: SupportAttachment) {
+    setDownloadError('')
+    setDownloadingID(attachment.id)
+    try {
+      await saveSupportAttachment(token, attachment)
+    } catch (error) {
+      setDownloadError(supportErrorText(error))
+    } finally {
+      setDownloadingID('')
+    }
+  }
+
+  function attachmentList(attachments: SupportAttachment[], label: string) {
+    if (attachments.length === 0) return null
+    return (
+      <div style={{ marginTop: '10px' }}>
+        <p className="field-note" style={{ margin: '0 0 6px' }}>{label}（{attachments.length}）</p>
+        <ul style={{ listStyle: 'none', display: 'grid', gap: '6px', margin: 0, padding: 0 }}>
+          {attachments.map((attachment) => (
+            <li key={attachment.id} style={attachmentRowStyle}>
+              <Paperclip size={13} aria-hidden="true" />
+              <span title={attachment.file_name} style={{ overflowWrap: 'anywhere' }}>{attachment.file_name}</span>
+              <span className="field-note" style={{ margin: 0 }}>{formatSupportAttachmentSize(attachment.size_bytes)}</span>
+              <span className="field-note" style={{ margin: 0 }}>
+                {attachment.author_kind === 'OPERATOR' ? '运营上传' : '我上传'}
+              </span>
+              <button
+                className="button button-secondary"
+                type="button"
+                style={{ marginLeft: 'auto', minHeight: '28px', padding: '0 10px', fontSize: '11px' }}
+                disabled={downloadingID === attachment.id}
+                onClick={() => void downloadAttachment(attachment)}
+              >
+                <Download size={13} aria-hidden="true" />
+                {downloadingID === attachment.id ? '下载中…' : '下载'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    )
   }
 
   function submitTicket(event: FormEvent<HTMLFormElement>) {
@@ -195,8 +315,12 @@ export function SupportPanel({ token }: { token: string }) {
       descriptionRef.current?.focus()
       return
     }
+    if (createFileError) {
+      setFormError(createFileError)
+      return
+    }
     setFormError('')
-    createMutation.mutate({ category, subject: trimmedSubject, message: trimmedDescription })
+    createMutation.mutate({ values: { category, subject: trimmedSubject, message: trimmedDescription }, file: createFile })
   }
 
   function submitReply(event: FormEvent<HTMLFormElement>, ticket: SupportTicket) {
@@ -216,8 +340,12 @@ export function SupportPanel({ token }: { token: string }) {
       replyRef.current?.focus()
       return
     }
+    if (replyFileError) {
+      setReplyError(replyFileError)
+      return
+    }
     setReplyError('')
-    replyMutation.mutate({ ticketID: ticket.id, message: trimmed })
+    replyMutation.mutate({ ticketID: ticket.id, message: trimmed, file: replyFile })
   }
 
   return (
@@ -290,6 +418,25 @@ export function SupportPanel({ token }: { token: string }) {
           onChange={(event) => setDescription(event.target.value)}
         />
 
+        <div style={labelRowStyle}>
+          <label htmlFor="support-attachment" style={{ marginBottom: 0 }}>附件（可选）</label>
+          <span className="field-note" style={counterStyle}>PNG / JPEG / PDF / TXT / ZIP，≤ {formatSupportAttachmentSize(SUPPORT_ATTACHMENT_MAX_BYTES)}</span>
+        </div>
+        <input
+          id="support-attachment"
+          ref={createFileRef}
+          type="file"
+          accept={SUPPORT_ATTACHMENT_ACCEPT}
+          style={fileInputStyle}
+          disabled={pending}
+          aria-invalid={createFileError ? true : undefined}
+          onChange={(event) => pickCreateFile(event.target.files?.[0] ?? null)}
+        />
+        {createFile && !createFileError && (
+          <p className="field-note" style={{ marginTop: '6px' }}>将上传：{createFile.name}（{formatSupportAttachmentSize(createFile.size)}）</p>
+        )}
+        {createFileError && <p className="field-note" style={{ marginTop: '6px', color: 'var(--coral)' }}>{createFileError}</p>}
+
         {formError && <div id="support-form-error" style={{ marginTop: '12px' }}><StatusMessage>{formError}</StatusMessage></div>}
         <button
           className="button button-primary"
@@ -361,9 +508,17 @@ export function SupportPanel({ token }: { token: string }) {
                     {thread.isError && <StatusMessage>{supportErrorText(thread.error)}</StatusMessage>}
                     {thread.data && (
                       <>
+                        <p className="field-note" style={{ margin: '0 0 10px' }}>
+                          预计首次响应 {formatTime(thread.data.ticket.first_response_due)}
+                          {' · '}预计解决 {formatTime(thread.data.ticket.resolve_due)}
+                          {' · '}
+                          {thread.data.ticket.first_responded_at
+                            ? `运营已于 ${formatTime(thread.data.ticket.first_responded_at)} 首次响应`
+                            : '尚未首次响应'}
+                        </p>
                         <ol style={{ listStyle: 'none', display: 'grid', gap: '10px', margin: 0, padding: 0 }} aria-label={`工单「${ticket.subject}」的对话记录`}>
                           {thread.data.messages.length === 0 && <li className="field-note">这张工单还没有消息记录。</li>}
-                          {thread.data.messages.map((message) => (
+                          {thread.data.messages.map((message: SupportMessage) => (
                             <li
                               key={message.id}
                               style={{
@@ -381,9 +536,15 @@ export function SupportPanel({ token }: { token: string }) {
                                 <span>{formatTime(message.created_at)}</span>
                               </div>
                               <p style={messageBodyStyle}>{message.body}</p>
+                              {(message.attachments ?? []).length > 0 && attachmentList(message.attachments, '本条消息附件')}
                             </li>
                           ))}
                         </ol>
+
+                        {attachmentList(thread.data.attachments, '工单附件')}
+                        {downloadError && (
+                          <div style={{ marginTop: '10px' }}><StatusMessage>{downloadError}</StatusMessage></div>
+                        )}
 
                         {thread.data.ticket.status === 'CLOSED' ? (
                           <div style={{ marginTop: '14px' }}>
@@ -404,6 +565,22 @@ export function SupportPanel({ token }: { token: string }) {
                               aria-describedby={replyError ? `support-reply-error-${ticket.id}` : undefined}
                               onChange={(event) => setReplyBody(event.target.value)}
                             />
+                            <label htmlFor={`support-reply-file-${ticket.id}`} style={{ marginTop: '10px' }}>
+                              附件（可选，≤ {formatSupportAttachmentSize(SUPPORT_ATTACHMENT_MAX_BYTES)}）
+                            </label>
+                            <input
+                              id={`support-reply-file-${ticket.id}`}
+                              ref={replyFileRef}
+                              type="file"
+                              accept={SUPPORT_ATTACHMENT_ACCEPT}
+                              style={fileInputStyle}
+                              disabled={replyMutation.isPending}
+                              onChange={(event) => pickReplyFile(event.target.files?.[0] ?? null)}
+                            />
+                            {replyFile && !replyFileError && (
+                              <p className="field-note" style={{ marginTop: '6px' }}>将上传：{replyFile.name}（{formatSupportAttachmentSize(replyFile.size)}）</p>
+                            )}
+                            {replyFileError && <p className="field-note" style={{ marginTop: '6px', color: 'var(--coral)' }}>{replyFileError}</p>}
                             {replyError && (
                               <div id={`support-reply-error-${ticket.id}`} style={{ marginTop: '12px' }}>
                                 <StatusMessage>{replyError}</StatusMessage>

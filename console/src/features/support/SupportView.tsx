@@ -1,18 +1,26 @@
-import { useState, type CSSProperties, type FormEvent } from 'react'
+import { useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, ChevronDown, Clock3, Inbox, LifeBuoy, RefreshCw, Send, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, Clock3, Download, Inbox, LifeBuoy, Paperclip, RefreshCw, Send, Upload, X } from 'lucide-react'
 import { StatusMessage } from '../../components/StatusMessage'
 import { SkeletonRows } from '../../components/Skeleton'
 import { useToast } from '../../components/Toast'
 import {
+  SUPPORT_ATTACHMENT_ACCEPT,
+  SUPPORT_ATTACHMENT_MAX_BYTES,
   SUPPORT_CATEGORY_LABELS,
   SUPPORT_PRIORITY_LABELS,
   SUPPORT_STATUS_LABELS,
   SUPPORT_STATUS_ORDER,
+  formatSupportAttachmentSize,
+  isSupportDeadlineOverdue,
   loadSupportTicketThread,
   loadSupportTickets,
   replySupportTicket,
+  saveSupportAttachment,
   updateSupportTicket,
+  uploadSupportAttachment,
+  validateSupportAttachment,
+  type SupportAttachment,
   type SupportPriority,
   type SupportStatus,
   type SupportTicket,
@@ -22,8 +30,9 @@ import { describeError } from '../../lib/errors'
 
 // 售后工单（运营侧）：状态筛选 + 租户工单分页列表 + 详情对话。
 // 权限：support.read 决定能否进入，support.manage 由页面传入的 canManage
-// 控制回复、改状态与改优先级；后端仍会独立校验每个权限点。
-// 视觉沿用 DownloadTraceView：overview-heading / metric-grid / audit-table。
+// 控制回复、改状态、上传附件；后端仍会独立校验每个权限点。
+// v0.7.0：详情展示首次响应/解决 SLA 截止时间与逾期标记，附件走 fetch + blob
+// 下载（token 只在 Authorization 头里）。视觉沿用 DownloadTraceView。
 
 const PAGE_SIZE = 20
 const MESSAGE_LIMIT = 4000
@@ -100,6 +109,20 @@ const messageBodyStyle: CSSProperties = {
   overflowWrap: 'anywhere',
 }
 
+const attachmentRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  flexWrap: 'wrap',
+  padding: '6px 10px',
+  background: 'var(--surface-muted)',
+  border: '1px solid var(--line)',
+  borderRadius: '4px',
+  fontSize: '12px',
+}
+
+const overdueTextStyle: CSSProperties = { color: 'var(--coral)', fontWeight: 600 }
+
 function formatTime(value: string) {
   if (!value) return '未知时间'
   const date = new Date(value)
@@ -117,6 +140,9 @@ export function SupportView({ token, canManage }: { token: string; canManage: bo
   const [selectedId, setSelectedId] = useState('')
   const [replyBody, setReplyBody] = useState('')
   const [replyError, setReplyError] = useState('')
+  const [downloadingID, setDownloadingID] = useState('')
+  const [downloadError, setDownloadError] = useState('')
+  const uploadFileRef = useRef<HTMLInputElement>(null)
 
   const list = useInfiniteQuery({
     queryKey: ['support-tickets', token, status],
@@ -159,12 +185,34 @@ export function SupportView({ token, canManage }: { token: string; canManage: bo
     onError: (error) => toast.error(describeError(error)),
   })
 
+  const uploadMutation = useMutation({
+    mutationFn: (input: { ticketID: string; file: File }) => uploadSupportAttachment(token, input.ticketID, input.file),
+    onSuccess: async (_result, variables) => {
+      toast.success(`附件已上传：${variables.file.name}。`)
+      if (uploadFileRef.current) uploadFileRef.current.value = ''
+      await invalidateThread(variables.ticketID)
+    },
+    onError: (error) => toast.error(describeError(error)),
+  })
+
   const items = list.data?.pages.flatMap((page) => page.items) ?? []
   const firstPage = list.data?.pages[0]
   const total = firstPage?.total
   const counts = firstPage?.counts
   const selectedTicket = thread.data?.ticket ?? items.find((item) => item.id === selectedId)
-  const busy = replyMutation.isPending || patchMutation.isPending
+  const busy = replyMutation.isPending || patchMutation.isPending || uploadMutation.isPending
+  const threadAttachments = thread.data?.attachments ?? []
+  const now = new Date()
+  const firstResponseOverdue = selectedTicket
+    ? !selectedTicket.first_responded_at
+      && isSupportDeadlineOverdue(selectedTicket.first_response_due, now)
+      && selectedTicket.status !== 'CLOSED'
+    : false
+  const resolveOverdue = selectedTicket
+    ? isSupportDeadlineOverdue(selectedTicket.resolve_due, now)
+      && selectedTicket.status !== 'CLOSED'
+      && selectedTicket.status !== 'RESOLVED'
+    : false
 
   const countFor = (filter: StatusFilter) => {
     if (!counts) return 0
@@ -206,6 +254,36 @@ export function SupportView({ token, canManage }: { token: string; canManage: bo
     }
     setReplyError('')
     replyMutation.mutate({ ticketID: ticket.id, message: trimmed })
+  }
+
+  async function downloadAttachment(attachment: SupportAttachment) {
+    setDownloadError('')
+    setDownloadingID(attachment.id)
+    try {
+      await saveSupportAttachment(token, attachment)
+    } catch (error) {
+      setDownloadError(describeError(error))
+    } finally {
+      setDownloadingID('')
+    }
+  }
+
+  function uploadAttachment(ticket: SupportTicket, file: File | null) {
+    if (!canManage) {
+      toast.error('当前角色没有上传权限（support.manage）。')
+      return
+    }
+    if (!file) return
+    if (ticket.status === 'CLOSED') {
+      toast.error('工单已关闭，先把状态改回待处理或处理中再上传附件。')
+      return
+    }
+    const validation = validateSupportAttachment(file)
+    if (validation) {
+      toast.error(validation)
+      return
+    }
+    uploadMutation.mutate({ ticketID: ticket.id, file })
   }
 
   return (
@@ -354,6 +432,92 @@ export function SupportView({ token, canManage }: { token: string; canManage: bo
             <span>创建 {formatTime(selectedTicket.created_at)} · 更新 {formatTime(selectedTicket.updated_at)}</span>
           </div>
 
+          <div className="asset-meta" style={{ flexWrap: 'wrap', marginBottom: '12px' }} aria-label="工单 SLA">
+            <span>
+              首次响应截止 {formatTime(selectedTicket.first_response_due)}
+              {selectedTicket.first_responded_at
+                ? `（已于 ${formatTime(selectedTicket.first_responded_at)} 响应）`
+                : '（未响应）'}
+            </span>
+            {firstResponseOverdue && (
+              <>
+                <span className="meta-separator" aria-hidden="true" />
+                <span className="status-pill status-pill--refunded">
+                  <AlertTriangle size={11} aria-hidden="true" /> 首次响应逾期
+                </span>
+              </>
+            )}
+            <span className="meta-separator" aria-hidden="true" />
+            <span style={resolveOverdue ? overdueTextStyle : undefined}>
+              解决截止 {formatTime(selectedTicket.resolve_due)}
+            </span>
+            {resolveOverdue && (
+              <>
+                <span className="meta-separator" aria-hidden="true" />
+                <span className="status-pill status-pill--refunded">
+                  <AlertTriangle size={11} aria-hidden="true" /> 解决逾期
+                </span>
+              </>
+            )}
+          </div>
+
+          <div style={{ marginBottom: '12px' }}>
+            <div className="asset-meta" style={{ flexWrap: 'wrap', marginBottom: '6px' }}>
+              <Paperclip size={13} aria-hidden="true" />
+              <span>附件 {threadAttachments.length} / 10</span>
+              <span className="meta-separator" aria-hidden="true" />
+              <span className="field-note" style={{ margin: 0 }}>
+                PNG / JPEG / PDF / TXT / ZIP，单文件 ≤ {formatSupportAttachmentSize(SUPPORT_ATTACHMENT_MAX_BYTES)}
+              </span>
+            </div>
+            {threadAttachments.length === 0 ? (
+              <p className="field-note" style={{ margin: 0 }}>这张工单还没有附件。</p>
+            ) : (
+              <ul style={{ listStyle: 'none', display: 'grid', gap: '6px', margin: 0, padding: 0 }}>
+                {threadAttachments.map((attachment) => (
+                  <li key={attachment.id} style={attachmentRowStyle}>
+                    <Paperclip size={13} aria-hidden="true" />
+                    <span title={attachment.file_name} style={{ overflowWrap: 'anywhere' }}>{attachment.file_name}</span>
+                    <span className="field-note" style={{ margin: 0 }}>{formatSupportAttachmentSize(attachment.size_bytes)}</span>
+                    <span className="field-note" style={{ margin: 0 }}>
+                      {attachment.author_kind === 'OPERATOR' ? '运营上传' : '买家上传'} · {formatTime(attachment.created_at)}
+                    </span>
+                    <button
+                      className="text-icon-button"
+                      type="button"
+                      style={{ marginLeft: 'auto' }}
+                      disabled={downloadingID === attachment.id}
+                      onClick={() => void downloadAttachment(attachment)}
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      {downloadingID === attachment.id ? '下载中…' : '下载'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {downloadError && <div style={{ marginTop: '8px' }}><StatusMessage>{downloadError}</StatusMessage></div>}
+            {canManage && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginTop: '10px' }}>
+                <input
+                  ref={uploadFileRef}
+                  type="file"
+                  accept={SUPPORT_ATTACHMENT_ACCEPT}
+                  aria-label="选择要上传的工单附件"
+                  disabled={busy || selectedTicket.status === 'CLOSED'}
+                  style={{ fontSize: '12px' }}
+                  onChange={(event) => {
+                    uploadAttachment(selectedTicket, event.target.files?.[0] ?? null)
+                    if (uploadMutation.isError) event.target.value = ''
+                  }}
+                />
+                <span className="field-note" style={{ margin: 0 }}>
+                  <Upload size={12} aria-hidden="true" /> 选择文件后立即上传；工单关闭时不可上传。
+                </span>
+              </div>
+            )}
+          </div>
+
           {!canManage && (
             <StatusMessage kind="info">当前角色只有 support.read 权限：可以查看工单与对话，回复、改状态和改优先级需要 support.manage。</StatusMessage>
           )}
@@ -412,6 +576,27 @@ export function SupportView({ token, canManage }: { token: string; canManage: bo
                       <span>{formatTime(message.created_at)}</span>
                     </div>
                     <p style={messageBodyStyle}>{message.body}</p>
+                    {(message.attachments ?? []).length > 0 && (
+                      <ul style={{ listStyle: 'none', display: 'grid', gap: '6px', margin: '8px 0 0', padding: 0 }}>
+                        {message.attachments.map((attachment) => (
+                          <li key={attachment.id} style={attachmentRowStyle}>
+                            <Paperclip size={12} aria-hidden="true" />
+                            <span title={attachment.file_name} style={{ overflowWrap: 'anywhere' }}>{attachment.file_name}</span>
+                            <span className="field-note" style={{ margin: 0 }}>{formatSupportAttachmentSize(attachment.size_bytes)}</span>
+                            <button
+                              className="text-icon-button"
+                              type="button"
+                              style={{ marginLeft: 'auto' }}
+                              disabled={downloadingID === attachment.id}
+                              onClick={() => void downloadAttachment(attachment)}
+                            >
+                              <Download size={12} aria-hidden="true" />
+                              {downloadingID === attachment.id ? '下载中…' : '下载'}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </li>
                 ))}
               </ol>

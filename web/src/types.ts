@@ -81,6 +81,17 @@ export type ProductList = { items: Product[]; space_name?: string }
 export type RedeemResponse = { access_token: string; product_id: string }
 export type DownloadTicket = { url: string; expires_at: string }
 
+/** 公开目录排序（v0.7.0）：latest 按发布时间倒序，name 按名称升序。 */
+export type ProductSort = 'latest' | 'name'
+
+/** 公开目录筛选参数（v0.7.0）：与后端 q / sort / update_policy 一一对应。 */
+export type ProductFilter = {
+  /** 1–60 字符，匹配名称与短描述；空字符串表示不过滤。 */
+  q?: string
+  sort?: ProductSort
+  updatePolicy?: UpdatePolicy
+}
+
 // 公开构建元数据（GET /api/v1/meta）。页脚只消费 version，其余字段用于诊断。
 export type Meta = {
   name: string

@@ -451,7 +451,11 @@ func cleanupIntegrationProduct(ctx context.Context, t *testing.T, pool *pgxpool.
 		return
 	}
 	statements := []string{
+		`DELETE FROM operator_notifications WHERE resource_type='support_ticket' AND resource_id IN (SELECT id FROM support_tickets WHERE product_id=$1)`,
+		`DELETE FROM operator_notifications WHERE resource_type='refund_order' AND resource_id IN (SELECT id FROM refund_webhook_events WHERE order_ref IN (SELECT external_order_ref FROM redeem_codes WHERE product_id=$1 AND external_order_ref <> ''))`,
+		`DELETE FROM operator_notifications WHERE resource_type='download_event' AND resource_id IN (SELECT id FROM download_events WHERE entitlement_id IN (SELECT id FROM entitlements WHERE product_id=$1) OR asset_id IN (SELECT id FROM assets WHERE product_id=$1))`,
 		`DELETE FROM admin_events WHERE resource_type='support_ticket' AND resource_id IN (SELECT id FROM support_tickets WHERE product_id=$1)`,
+		`DELETE FROM support_ticket_attachments WHERE ticket_id IN (SELECT id FROM support_tickets WHERE product_id=$1)`,
 		`DELETE FROM support_ticket_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE product_id=$1)`,
 		`DELETE FROM support_tickets WHERE product_id=$1`,
 		`DELETE FROM refund_webhook_events WHERE order_ref IN (SELECT external_order_ref FROM redeem_codes WHERE product_id=$1 AND external_order_ref <> '')`,

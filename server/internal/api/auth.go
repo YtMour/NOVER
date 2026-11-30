@@ -190,7 +190,15 @@ func (a *App) resolveActiveTenantBySlug(ctx context.Context, slug string) (tenan
 }
 
 func (a *App) writePublicProducts(w http.ResponseWriter, r *http.Request, tenantID, slug, tenantName string) {
-	rows, err := a.db.Query(r.Context(), `SELECT p.id, ''::text, ''::text, ''::text, ''::text, `+productListFieldsSQL+` FROM products p WHERE p.tenant_id=$1 AND p.status='ACTIVE' ORDER BY p.created_at DESC`, tenantID)
+	// v0.7.0 目录筛选：q/sort/update_policy 只做收敛，租户与 ACTIVE 可见性仍在
+	// publicProductsSQL 里硬编码，非法值统一返回 invalid_product_filter。
+	filter, err := parseProductFilter(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_product_filter", "Check the search text, sort order, and update policy.")
+		return
+	}
+	query, args := publicProductsSQL(tenantID, filter)
+	rows, err := a.db.Query(r.Context(), query, args...)
 	if err != nil {
 		a.logError(r, "list public products failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Products could not be loaded.")

@@ -3,17 +3,28 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestIntegrationSupportTicketLifecycle covers the v0.6.0 after-sales loop on a
-// real PostgreSQL: buyer opens a ticket from the delivery token, the operator
-// answers and moves status, and a closed ticket rejects further buyer replies.
+// TestIntegrationSupportTicketLifecycle covers the v0.6.0 after-sales loop plus
+// the v0.7.0 additions on a real PostgreSQL: buyer opens a ticket from the
+// delivery token, uploads and downloads an attachment, the operator answers
+// (stamping first_responded_at) and moves status, and a closed ticket rejects
+// further replies and uploads.
 func TestIntegrationSupportTicketLifecycle(t *testing.T) {
 	_, pool, client := newIntegrationServer(t)
 	ctx := context.Background()
@@ -85,8 +96,21 @@ func TestIntegrationSupportTicketLifecycle(t *testing.T) {
 		t.Fatalf("create ticket status = %d", status)
 	}
 	ticketID := created.Ticket.ID
+	t.Cleanup(func() { cleanupIntegrationSupportTicket(ctx, t, pool, ticketID) })
 	if created.Ticket.Status != "OPEN" || created.Ticket.BuyerLabel == "" || created.Ticket.MessageCount != 1 {
 		t.Fatalf("created ticket = %#v", created.Ticket)
+	}
+	// SLA snapshot: 24h first response, 72h resolution, no operator reply yet.
+	if created.Ticket.FirstRespondedAt != nil {
+		t.Fatalf("new ticket already has first_responded_at = %v", created.Ticket.FirstRespondedAt)
+	}
+	firstResponseWindow := created.Ticket.FirstResponseDue.Sub(created.Ticket.CreatedAt)
+	if firstResponseWindow < 23*time.Hour+59*time.Minute || firstResponseWindow > 24*time.Hour+time.Minute {
+		t.Fatalf("first_response_due window = %v, want ~24h", firstResponseWindow)
+	}
+	resolveWindow := created.Ticket.ResolveDue.Sub(created.Ticket.CreatedAt)
+	if resolveWindow < 71*time.Hour+59*time.Minute || resolveWindow > 72*time.Hour+time.Minute {
+		t.Fatalf("resolve_due window = %v, want ~72h", resolveWindow)
 	}
 
 	var buyerList struct {
@@ -97,11 +121,63 @@ func TestIntegrationSupportTicketLifecycle(t *testing.T) {
 	}
 
 	var thread struct {
-		Ticket   supportTicket    `json:"ticket"`
-		Messages []supportMessage `json:"messages"`
+		Ticket      supportTicket       `json:"ticket"`
+		Messages    []supportMessage    `json:"messages"`
+		Attachments []supportAttachment `json:"attachments"`
 	}
 	if status := client.requestJSON(http.MethodGet, "/api/v1/support/tickets/"+ticketID, nil, buyerToken, &thread); status != http.StatusOK || len(thread.Messages) != 1 || thread.Messages[0].AuthorKind != "BUYER" {
 		t.Fatalf("buyer thread status=%d payload=%#v", status, thread)
+	}
+	if len(thread.Attachments) != 0 {
+		t.Fatalf("new ticket should have no attachments: %#v", thread.Attachments)
+	}
+
+	// --- buyer attachment upload, thread listing and download --------------
+	attachmentContent := []byte("synthetic screenshot payload \x89PNG")
+	uploadStatus, uploadBody := uploadSupportAttachment(t, client, "/api/v1/support/tickets/"+ticketID+"/attachments", buyerToken, "截图 1.png", attachmentContent)
+	if uploadStatus != http.StatusCreated {
+		t.Fatalf("buyer attachment upload status=%d body=%s", uploadStatus, uploadBody)
+	}
+	var uploaded struct {
+		Attachment supportAttachment `json:"attachment"`
+	}
+	if err := json.Unmarshal(uploadBody, &uploaded); err != nil {
+		t.Fatalf("decode attachment: %v", err)
+	}
+	attachmentID := uploaded.Attachment.ID
+	if attachmentID == "" || uploaded.Attachment.FileName != "截图 1.png" || uploaded.Attachment.ContentType != "image/png" || uploaded.Attachment.SizeBytes != int64(len(attachmentContent)) || uploaded.Attachment.AuthorKind != "BUYER" {
+		t.Fatalf("uploaded attachment = %#v", uploaded.Attachment)
+	}
+	if status := client.requestJSON(http.MethodGet, "/api/v1/support/tickets/"+ticketID, nil, buyerToken, &thread); status != http.StatusOK || len(thread.Attachments) != 1 || thread.Attachments[0].ID != attachmentID {
+		t.Fatalf("thread with attachment status=%d payload=%#v", status, thread)
+	}
+
+	downloadStatus, downloadHeaders, downloaded := downloadSupportAttachment(t, client, "/api/v1/support/attachments/"+attachmentID, buyerToken)
+	if downloadStatus != http.StatusOK || !bytes.Equal(downloaded, attachmentContent) {
+		t.Fatalf("buyer attachment download status=%d bytes=%q", downloadStatus, downloaded)
+	}
+	if got := downloadHeaders.Get("Content-Type"); got != "image/png" {
+		t.Fatalf("attachment content type = %q", got)
+	}
+	if got, want := downloadHeaders.Get("Content-Length"), strconv.Itoa(len(attachmentContent)); got != want {
+		t.Fatalf("attachment content length = %q, want %q", got, want)
+	}
+	if disposition := downloadHeaders.Get("Content-Disposition"); !strings.HasPrefix(disposition, `attachment; filename="__ 1.png"; filename*=UTF-8''%E6%88%AA%E5%9B%BE%201.png`) {
+		t.Fatalf("attachment disposition = %q", disposition)
+	}
+	if downloadHeaders.Get("X-Content-Type-Options") != "nosniff" || downloadHeaders.Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("attachment headers = %#v", downloadHeaders)
+	}
+
+	operatorDownloadStatus, _, operatorDownloaded := downloadSupportAttachment(t, client, "/api/v1/cp-7f3c/support/attachments/"+attachmentID, adminToken)
+	if operatorDownloadStatus != http.StatusOK || !bytes.Equal(operatorDownloaded, attachmentContent) {
+		t.Fatalf("operator attachment download status=%d bytes=%q", operatorDownloadStatus, operatorDownloaded)
+	}
+
+	// Renamed executables are rejected by extension, not by the declared type.
+	rejectedStatus, rejectedBody := uploadSupportAttachment(t, client, "/api/v1/support/tickets/"+ticketID+"/attachments", buyerToken, "payload.exe", []byte("MZ synthetic"))
+	if rejectedStatus != http.StatusUnsupportedMediaType || !strings.Contains(string(rejectedBody), `"code":"attachment_type_unsupported"`) {
+		t.Fatalf("unsupported attachment status=%d body=%s", rejectedStatus, rejectedBody)
 	}
 
 	// --- operator inbox, reply, status changes ----------------------------
@@ -131,12 +207,20 @@ func TestIntegrationSupportTicketLifecycle(t *testing.T) {
 	if status := client.requestJSON(http.MethodPost, "/api/v1/cp-7f3c/support/tickets/"+ticketID+"/messages", map[string]string{"message": "请重新生成下载链接后再试。"}, adminToken, &replied); status != http.StatusCreated || replied.Message.AuthorKind != "OPERATOR" || replied.Ticket.Status != "PENDING" {
 		t.Fatalf("operator reply status=%d payload=%#v", status, replied)
 	}
+	// The first operator reply stamps first_responded_at; later replies keep it.
+	if replied.Ticket.FirstRespondedAt == nil {
+		t.Fatalf("operator reply did not set first_responded_at: %#v", replied.Ticket)
+	}
+	firstRespondedAt := *replied.Ticket.FirstRespondedAt
 
 	var resolved struct {
 		Ticket supportTicket `json:"ticket"`
 	}
 	if status := client.requestJSON(http.MethodPatch, "/api/v1/cp-7f3c/support/tickets/"+ticketID, map[string]string{"status": "RESOLVED"}, adminToken, &resolved); status != http.StatusOK || resolved.Ticket.Status != "RESOLVED" {
 		t.Fatalf("resolve status=%d payload=%#v", status, resolved)
+	}
+	if resolved.Ticket.FirstRespondedAt == nil || !resolved.Ticket.FirstRespondedAt.Equal(firstRespondedAt) {
+		t.Fatalf("first_responded_at changed after status update: %#v", resolved.Ticket.FirstRespondedAt)
 	}
 
 	// Buyer replying to a resolved ticket reopens it.
@@ -159,8 +243,96 @@ func TestIntegrationSupportTicketLifecycle(t *testing.T) {
 		t.Fatalf("closed reply body = %s", body)
 	}
 
+	// A closed ticket rejects both replies and attachment uploads.
+	closedUploadStatus, closedUploadBody := uploadSupportAttachment(t, client, "/api/v1/support/tickets/"+ticketID+"/attachments", buyerToken, "after-close.png", []byte("closed"))
+	if closedUploadStatus != http.StatusConflict || !strings.Contains(string(closedUploadBody), `"code":"ticket_closed"`) {
+		t.Fatalf("closed attachment upload status=%d body=%s", closedUploadStatus, closedUploadBody)
+	}
+
 	// Another buyer token cannot see the ticket.
 	if status := client.requestJSON(http.MethodGet, "/api/v1/support/tickets/"+ticketID, nil, "invalid-token", nil); status != http.StatusUnauthorized {
 		t.Fatalf("invalid token status = %d", status)
+	}
+}
+
+// uploadSupportAttachment posts one file to a support attachment endpoint and
+// returns the raw status/body so the caller can assert the error contract.
+func uploadSupportAttachment(t *testing.T, client *testClient, path, token, fileName string, content []byte) (int, []byte) {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", fileName)
+	if err != nil {
+		t.Fatalf("create attachment form file: %v", err)
+	}
+	if _, err := part.Write(content); err != nil {
+		t.Fatalf("write attachment form file: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close attachment multipart writer: %v", err)
+	}
+	request, err := http.NewRequest(http.MethodPost, client.base+path, &body)
+	if err != nil {
+		t.Fatalf("build attachment upload request: %v", err)
+	}
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("upload support attachment: %v", err)
+	}
+	defer response.Body.Close()
+	payload, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read attachment upload response: %v", err)
+	}
+	return response.StatusCode, payload
+}
+
+// downloadSupportAttachment streams one attachment and keeps the response
+// headers so the test can assert the download header contract.
+func downloadSupportAttachment(t *testing.T, client *testClient, path, token string) (int, http.Header, []byte) {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodGet, client.base+path, nil)
+	if err != nil {
+		t.Fatalf("build attachment download request: %v", err)
+	}
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("download support attachment: %v", err)
+	}
+	defer response.Body.Close()
+	payload, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read attachment download response: %v", err)
+	}
+	return response.StatusCode, response.Header.Clone(), payload
+}
+
+// cleanupIntegrationSupportTicket removes this test's attachment rows and the
+// STORAGE_DIR subtree so repeated integration runs stay clean.
+func cleanupIntegrationSupportTicket(ctx context.Context, t *testing.T, pool *pgxpool.Pool, ticketID string) {
+	t.Helper()
+	if ticketID == "" {
+		return
+	}
+	var tenantID string
+	if err := pool.QueryRow(ctx, `SELECT tenant_id FROM support_tickets WHERE id=$1`, ticketID).Scan(&tenantID); err != nil {
+		t.Logf("load tenant for support cleanup failed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM support_ticket_attachments WHERE ticket_id=$1`, ticketID); err != nil {
+		t.Logf("cleanup support attachments failed: %v", err)
+	}
+	storageDir := os.Getenv("TEST_STORAGE_DIR")
+	if storageDir == "" || tenantID == "" {
+		return
+	}
+	if err := os.RemoveAll(filepath.Join(storageDir, "tenants", tenantID, "support", ticketID)); err != nil {
+		t.Logf("cleanup support attachment storage failed: %v", err)
 	}
 }
