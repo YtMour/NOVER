@@ -121,7 +121,7 @@ server/
     clock/              可测试时间源
 ```
 
-当前实现尚未拆成上述模块，也没有 Redis cache 接口；本地私有存储使用 `STORAGE_DIR` 配置，MVP 限流保存在进程内。商品支持草稿、实时买家页预览、内容编辑、发布、下架和归档；版本草稿、版本文件绑定、版本发布和更新权益已实现。启动时自动执行版本化迁移（`server/internal/db/migrations/`）并记录校验和，历史幂等 schema 安装会被识别为基线；独立命令 `cmd/maintenance` 负责过期会话、票据、权益与孤儿文件清理，`cmd/migrate` 提供迁移状态与手工应用；`internal/buildinfo` 注入版本信息并通过 `/api/v1/meta` 暴露，运营端点 `/api/v1/cp-7f3c/system/status` 汇总版本、迁移状态、数据库延迟与存储可写性；每个 API 请求输出结构化访问日志并返回 `X-Request-Id`。
+当前实现尚未拆成上述模块；本地私有存储使用 `STORAGE_DIR` 配置。v0.9.0 起 `internal/redisx`（最小 RESP2 客户端）与 `internal/ratelimit`（Memory / Redis 两种实现）提供可选共享限流：配置 `REDIS_URL` 后按 IP 计数跨实例共享，未配置或连接失败回退进程内并记录一次 warning，阈值与错误码不变。商品支持草稿、实时买家页预览、内容编辑、发布、下架和归档；版本草稿、版本文件绑定、版本发布和更新权益已实现。启动时自动执行版本化迁移（`server/internal/db/migrations/`）并记录校验和，历史幂等 schema 安装会被识别为基线；独立命令 `cmd/maintenance` 负责过期会话、票据、权益与孤儿文件清理，`cmd/migrate` 提供迁移状态与手工应用；`internal/buildinfo` 注入版本信息并通过 `/api/v1/meta` 暴露，运营端点 `/api/v1/cp-7f3c/system/status` 汇总版本、迁移状态、数据库延迟与存储可写性；每个 API 请求输出结构化访问日志并返回 `X-Request-Id`。
 
 ## 5. 当前数据库模型
 
@@ -220,6 +220,8 @@ v0.6.0 新增三组运营数据：退款 Webhook 台账（`refund_webhook_events
 
 v0.7.0 在工单上增加 SLA 快照（`first_response_due` 24h、`resolve_due` 72h，运营首响写 `first_responded_at`）与附件表；附件二进制保存在本地私有卷，数据库只存元数据与对象键，原文件名仅作展示。运营站内通知由数据库触发器写入 `operator_notifications`（工单创建、买家回复、Webhook 退款收权、下载失败），不做外发，已读只写 `read_at`。
 
+v0.9.0 新增集成数据：出站 Webhook（`webhook_endpoints` 保存加密 secret、事件订阅与最近投递状态；`webhook_deliveries` 是带 PENDING/DELIVERED/FAILED/DEAD 状态与 `next_attempt_at` 的重试队列，业务事务内入队、dispatcher 用 `FOR UPDATE SKIP LOCKED` 领取）与后台任务（`background_jobs` 保存 kind/payload/attempts/result，worker 单条领取，当前 kind 为 `AUDIT_EXPORT`）。审计异步导出文件落 `STORAGE_DIR/tenants/{tenant}/exports/`，24 小时过期，数据库只存相对路径与元数据。`webhook.read` / `webhook.manage` 为租户 OWNER/ADMIN 新增权限。
+
 实际建表时需要加唯一约束：
 
 - `products.id`
@@ -240,7 +242,7 @@ v0.7.0 在工单上增加 SLA 快照（`first_response_due` 24h、`resolve_due` 
 - 需要跨实例幂等键、短期会话或分布式锁；
 - 需要后台队列处理文件扫描、邮件或更新通知。
 
-当前尚未定义 Cache 接口。引入 Redis 时，先定义窄接口并保留进程内实现，避免 Redis 依赖扩散到业务规则。
+v0.9.0 已按上述原则实现：`ratelimit.Limiter` 是窄接口，Memory 实现保持默认，Redis 实现只替换计数后端；业务规则、阈值与错误码不感知 Redis。Redis 不可用时自动回退并冷却 30 秒，`/readyz` 仅报告 `redis` 字段而不改变就绪判定。缓存与分布式锁仍未引入。
 
 ## 7. 文件上传和下载
 
@@ -282,6 +284,7 @@ MVP 使用 `private-assets` Docker 卷保存文件，应用数据库只记录对
 - MVP 运营工作台使用 bcrypt 数据库密码换取 8 小时 HMAC 会话；服务端逐请求确认账号、成员关系、租户、角色和撤销状态。公开申请的期望密码同样只保存 bcrypt 哈希，待审成员可以登录但权限集合为空。开发首次启动引导 `admin/admin`，生产版本拒绝默认凭证并需接入正式 MFA。
 - 管理后台与公开兑换 API 使用不同权限中间件。租户角色新增 `member.manage` 与 `audit.read`：仅 OWNER/ADMIN 可以创建成员、调整角色/状态、查看租户审计日志；成员暂停会撤销其会话。
 - 账号安全：支持修改密码（保留当前会话、撤销其他设备）、查看并撤销自己的会话；运营登录限流为 30 次/分钟/IP。
+- 出站 Webhook 使用每端点独立 secret 做 HMAC-SHA256 签名（`X-NOVER-Signature: sha256=<hex HMAC(secret, timestamp + "." + body)>`）；接收端应校验时间戳与签名。v0.9.0 只校验 URL scheme（https，开发环境允许 loopback http），不封禁私网地址，SSRF 防护列入后续。
 - 退款有两条入口：运营手工退款，以及外部平台签名 Webhook。两者都把兑换码标记 `REFUNDED` 并把关联权益 `REVOKED`，同时记录 `refund_source`（`MANUAL` / `WEBHOOK`）、原因与时间；Webhook 使用 `REFUND_WEBHOOK_SECRET` 做 HMAC-SHA256 验签（含 300 秒时间窗），以 `event_id` 作为幂等键，未配置密钥时端点返回 `404 refund_webhook_disabled`。
 - 兑换码只保存 HMAC/哈希；密钥从环境变量或密钥管理系统注入。
 - MVP 记录商品创建、文件上传、兑换码签发、凭证状态变更、退款、售后工单与下载事件；业务审计事件已绑定当前租户，并提供租户审计日志查询；Webhook 退款额外记录 `REFUND_WEBHOOK_APPLIED` 台账。

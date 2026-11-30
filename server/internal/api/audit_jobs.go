@@ -1,0 +1,381 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+)
+
+// Asynchronous audit export (v0.9.0, B line).
+//
+// The synchronous GET /audit-events/export stays capped at 5000 rows. Larger
+// windows go through POST /audit-exports: the handler writes one
+// background_jobs row and answers 202, the worker renders the same CSV/JSON
+// bytes to STORAGE_DIR/tenants/{tenant}/exports/{job}.{ext}, and the job can be
+// downloaded for 24 hours. Every read pins tenant_id to the operator session, so
+// guessing another tenant's job id yields 404 export_not_found.
+
+const (
+	// auditExportJobTTL is how long a finished file stays downloadable.
+	auditExportJobTTL = 24 * time.Hour
+
+	// auditExportJobMaxAttempts is the row default, restated here so the insert
+	// does not depend on the column default.
+	auditExportJobMaxAttempts = 3
+
+	// auditExportJobDownloadableStatus is the only status that serves a file.
+	auditExportJobDownloadableStatus = "DONE"
+)
+
+// auditExportJobPayload is the stored request shape. from/to are nullable
+// RFC3339 strings so the payload round-trips through the same validator as the
+// synchronous query string.
+type auditExportJobPayload struct {
+	Format string  `json:"format"`
+	From   *string `json:"from,omitempty"`
+	To     *string `json:"to,omitempty"`
+}
+
+// auditExportJobRequest is the accepted JSON body. decodeJSON rejects unknown
+// fields, so a client typo fails loudly instead of silently exporting the whole
+// tenant.
+type auditExportJobRequest struct {
+	Format string `json:"format"`
+	From   string `json:"from"`
+	To     string `json:"to"`
+}
+
+// auditExportJobResult is the stored result JSON. path is a relative storage key
+// (never exposed by the status endpoint); expires_at drives download eligibility.
+type auditExportJobResult struct {
+	Path      string    `json:"path"`
+	SizeBytes int64     `json:"size_bytes"`
+	Rows      int       `json:"rows"`
+	Format    string    `json:"format"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// backgroundJobRecord is one tenant-scoped AUDIT_EXPORT row with its result
+// decoded. last_error stays a pointer so "no error" serializes as null.
+type backgroundJobRecord struct {
+	ID        string
+	Status    string
+	Attempts  int
+	LastError *string
+	Result    *auditExportJobResult
+}
+
+// auditExportJobResultView is the public result shape: rows/size/format/expiry
+// plus a relative download URL while the file is still alive.
+type auditExportJobResultView struct {
+	Rows        int       `json:"rows"`
+	SizeBytes   int64     `json:"size_bytes"`
+	Format      string    `json:"format"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	DownloadURL string    `json:"download_url,omitempty"`
+}
+
+// auditExportJobView is the GET /audit-exports/{id} body.
+type auditExportJobView struct {
+	ID        string                    `json:"id"`
+	Status    string                    `json:"status"`
+	Attempts  int                       `json:"attempts"`
+	LastError *string                   `json:"last_error"`
+	Result    *auditExportJobResultView `json:"result"`
+}
+
+// auditExportJobPayloadFromFilter normalizes validated bounds back to RFC3339.
+func auditExportJobPayloadFromFilter(filter auditExportFilter) auditExportJobPayload {
+	payload := auditExportJobPayload{Format: filter.Format}
+	if filter.From != nil {
+		value := filter.From.UTC().Format(time.RFC3339)
+		payload.From = &value
+	}
+	if filter.To != nil {
+		value := filter.To.UTC().Format(time.RFC3339)
+		payload.To = &value
+	}
+	return payload
+}
+
+// parseAuditExportJobPayload validates a stored payload with the same rules as
+// the HTTP query string. A malformed payload fails the job instead of exporting
+// an unintended scope.
+func parseAuditExportJobPayload(raw json.RawMessage) (auditExportFilter, error) {
+	var payload auditExportJobPayload
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&payload); err != nil {
+		return auditExportFilter{}, err
+	}
+	return parseAuditExportFilterValues(payload.Format, "", stringValue(payload.From), stringValue(payload.To))
+}
+
+// stringValue dereferences an optional payload string.
+func stringValue(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+// auditExportJobExpiry is the single TTL calculation for the worker and tests.
+func auditExportJobExpiry(now time.Time) time.Time {
+	return now.UTC().Add(auditExportJobTTL)
+}
+
+// auditExportJobGeneratedAt recovers the generation time from expires_at so the
+// download filename uses the same date as the synchronous response.
+func auditExportJobGeneratedAt(expiresAt time.Time) time.Time {
+	return expiresAt.UTC().Add(-auditExportJobTTL)
+}
+
+// runAuditExportJob renders the export to disk and returns the stored result.
+// It intentionally does not cap rows: draining the >5000-row window is the
+// reason this job exists.
+func (a *App) runAuditExportJob(ctx context.Context, job backgroundJob) (json.RawMessage, error) {
+	filter, err := parseAuditExportJobPayload(job.Payload)
+	if err != nil {
+		return nil, fmt.Errorf("parse audit export payload: %w", err)
+	}
+	items, err := a.queryAuditExportItems(ctx, job.TenantID, filter, 0)
+	if err != nil {
+		return nil, fmt.Errorf("query audit export events: %w", err)
+	}
+
+	var payload []byte
+	switch filter.Format {
+	case auditExportFormatCSV:
+		payload, err = renderAuditExportCSV(items)
+	case auditExportFormatJSON:
+		payload, err = renderAuditExportJSON(items, filter)
+	default:
+		err = fmt.Errorf("unsupported audit export format %q", filter.Format)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("render audit export: %w", err)
+	}
+
+	key, err := tenantObjectKey(job.TenantID, "exports", job.ID+"."+filter.Format)
+	if err != nil {
+		return nil, fmt.Errorf("build audit export storage key: %w", err)
+	}
+	destination, ok := safeStoragePath(a.cfg.StorageDir, key)
+	if !ok {
+		return nil, errors.New("invalid audit export storage path")
+	}
+	if err := os.MkdirAll(filepath.Dir(destination), 0o750); err != nil {
+		return nil, fmt.Errorf("create audit export directory: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(destination), ".export-*")
+	if err != nil {
+		return nil, fmt.Errorf("create audit export file: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(payload); err != nil {
+		tmp.Close()
+		return nil, fmt.Errorf("write audit export file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return nil, fmt.Errorf("sync audit export file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("close audit export file: %w", err)
+	}
+	if err := os.Rename(tmpName, destination); err != nil {
+		return nil, fmt.Errorf("publish audit export file: %w", err)
+	}
+
+	generatedAt := time.Now().UTC()
+	result := auditExportJobResult{
+		Path:      key,
+		SizeBytes: int64(len(payload)),
+		Rows:      len(items),
+		Format:    filter.Format,
+		ExpiresAt: auditExportJobExpiry(generatedAt),
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return nil, fmt.Errorf("encode audit export result: %w", err)
+	}
+	return encoded, nil
+}
+
+// createAuditExportJob handles POST /audit-exports: validate, enqueue, 202.
+func (a *App) createAuditExportJob(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	var request auditExportJobRequest
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Provide one JSON object with format and optional RFC3339 from/to.")
+		return
+	}
+	filter, err := parseAuditExportFilterValues(request.Format, "", request.From, request.To)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_audit_export", "Use format csv or json and RFC3339 from/to.")
+		return
+	}
+	payload, err := json.Marshal(auditExportJobPayloadFromFilter(filter))
+	if err != nil {
+		a.logError(r, "encode audit export job payload failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be created.")
+		return
+	}
+	id, err := randomID()
+	if err != nil {
+		a.logError(r, "create audit export job id failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be created.")
+		return
+	}
+	if _, err := a.db.Exec(r.Context(), `
+		INSERT INTO background_jobs (id, tenant_id, kind, status, payload, max_attempts, created_by)
+		VALUES ($1, $2, 'AUDIT_EXPORT', 'PENDING', $3::jsonb, $4, $5)`,
+		id, identity.TenantID, string(payload), auditExportJobMaxAttempts, operatorActor(r)); err != nil {
+		a.logError(r, "insert audit export job failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be created.")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"id":     id,
+		"status": backgroundJobStatusPending,
+	})
+}
+
+// getAuditExportJob handles GET /audit-exports/{id}.
+func (a *App) getAuditExportJob(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	record, err := a.loadAuditExportJob(r.Context(), identity.TenantID, chi.URLParam(r, "jobID"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "export_not_found", "Export job was not found.")
+		return
+	}
+	if err != nil {
+		a.logError(r, "load audit export job failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be loaded.")
+		return
+	}
+	writeJSON(w, http.StatusOK, a.auditExportJobView(record, time.Now()))
+}
+
+// downloadAuditExportJob handles GET /audit-exports/{id}/download.
+func (a *App) downloadAuditExportJob(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	record, err := a.loadAuditExportJob(r.Context(), identity.TenantID, chi.URLParam(r, "jobID"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "export_not_found", "Export file was not found or has expired.")
+		return
+	}
+	if err != nil {
+		a.logError(r, "load audit export job for download failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The export file could not be downloaded.")
+		return
+	}
+	if record.Status != auditExportJobDownloadableStatus || record.Result == nil || !time.Now().Before(record.Result.ExpiresAt) {
+		writeError(w, http.StatusNotFound, "export_not_found", "Export file was not found or has expired.")
+		return
+	}
+	result := record.Result
+	if result.Format != auditExportFormatCSV && result.Format != auditExportFormatJSON {
+		writeError(w, http.StatusNotFound, "export_not_found", "Export file was not found or has expired.")
+		return
+	}
+	path, ok := safeStoragePath(a.cfg.StorageDir, result.Path)
+	if !ok {
+		writeError(w, http.StatusNotFound, "export_not_found", "Export file was not found or has expired.")
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		a.logger.Error("open audit export file failed", "job_id", record.ID, "error", err)
+		writeError(w, http.StatusNotFound, "export_not_found", "Export file was not found or has expired.")
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.IsDir() {
+		writeError(w, http.StatusNotFound, "export_not_found", "Export file was not found or has expired.")
+		return
+	}
+
+	contentType := "application/json; charset=utf-8"
+	if result.Format == auditExportFormatCSV {
+		contentType = "text/csv; charset=utf-8"
+	}
+	fileName := auditExportDownloadFileName(auditExportJobGeneratedAt(result.ExpiresAt), result.Format)
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+fileName+`"`)
+	http.ServeContent(w, r, fileName, info.ModTime(), file)
+}
+
+// loadAuditExportJob reads one AUDIT_EXPORT row scoped to the session tenant.
+func (a *App) loadAuditExportJob(ctx context.Context, tenantID, jobID string) (backgroundJobRecord, error) {
+	record := backgroundJobRecord{}
+	var rawResult []byte
+	err := a.db.QueryRow(ctx, `
+		SELECT id, status, attempts, last_error, result
+		FROM background_jobs
+		WHERE id = $1 AND tenant_id = $2 AND kind = 'AUDIT_EXPORT'`, jobID, tenantID).
+		Scan(&record.ID, &record.Status, &record.Attempts, &record.LastError, &rawResult)
+	if err != nil {
+		return record, err
+	}
+	if len(rawResult) > 0 {
+		var result auditExportJobResult
+		if err := json.Unmarshal(rawResult, &result); err != nil {
+			return record, fmt.Errorf("decode audit export result: %w", err)
+		}
+		record.Result = &result
+	}
+	return record, nil
+}
+
+// auditExportJobView builds the public status body. download_url is only present
+// for a DONE job whose file has not expired.
+func (a *App) auditExportJobView(record backgroundJobRecord, now time.Time) auditExportJobView {
+	view := auditExportJobView{
+		ID:        record.ID,
+		Status:    record.Status,
+		Attempts:  record.Attempts,
+		LastError: record.LastError,
+	}
+	if record.Status != auditExportJobDownloadableStatus || record.Result == nil {
+		return view
+	}
+	result := record.Result
+	resultView := &auditExportJobResultView{
+		Rows:      result.Rows,
+		SizeBytes: result.SizeBytes,
+		Format:    result.Format,
+		ExpiresAt: result.ExpiresAt,
+	}
+	if now.Before(result.ExpiresAt) {
+		resultView.DownloadURL = fmt.Sprintf("/api/v1/%s/audit-exports/%s/download", a.cfg.OperatorAPIPath, record.ID)
+	}
+	view.Result = resultView
+	return view
+}
+
+// mountOperatorAuditJobRoutes registers the asynchronous audit export routes.
+// The Lead calls it inside the operator sub-router in app.go (the group that
+// already has a.requireOperator), next to mountOperatorAuditExportRoutes:
+//
+//	a.mountOperatorAuditJobRoutes(r)
+//
+// Final paths: POST /api/v1/cp-7f3c/audit-exports,
+// GET /api/v1/cp-7f3c/audit-exports/{jobID},
+// GET /api/v1/cp-7f3c/audit-exports/{jobID}/download
+func (a *App) mountOperatorAuditJobRoutes(r chi.Router) {
+	r.With(a.requirePermission(permissionAuditRead)).Post("/audit-exports", a.createAuditExportJob)
+	r.With(a.requirePermission(permissionAuditRead)).Get("/audit-exports/{jobID}", a.getAuditExportJob)
+	r.With(a.requirePermission(permissionAuditRead)).Get("/audit-exports/{jobID}/download", a.downloadAuditExportJob)
+}

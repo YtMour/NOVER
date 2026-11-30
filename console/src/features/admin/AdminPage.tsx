@@ -8,6 +8,7 @@ import { useToast } from '../../components/Toast'
 import { ProductDetailView } from '../redeem/ProductDetailView'
 import type { AdminActivity, AdminActivitySummary, CodeAction, JoinApplication, OperatorLoginMfaChallenge, OperatorLoginSuccess, PlatformSettings, Product, ProductDraftInput, ProductImage, ProductRelease, ProductUpdatePolicy, SystemStatus } from '../../types'
 import { AccountView } from './AccountView'
+import { WebhooksView } from '../settings/WebhooksView'
 import { AuditView } from './AuditView'
 import { MembersAdminView } from './MembersAdminView'
 import { DownloadTraceView } from '../downloads/DownloadTraceView'
@@ -16,7 +17,7 @@ import { NotificationBell } from '../notifications/NotificationBell'
 import { applicationStatusLabel, productStatusLabel, roleLabel } from './labels'
 import { describeError } from '../../lib/errors'
 
-const ADMIN_VIEWS = ['overview', 'products', 'codes', 'downloads', 'support', 'applications', 'members', 'settings', 'account', 'audit'] as const
+const ADMIN_VIEWS = ['overview', 'products', 'codes', 'downloads', 'support', 'applications', 'members', 'settings', 'webhooks', 'account', 'audit'] as const
 type AdminView = (typeof ADMIN_VIEWS)[number]
 
 const ADMIN_VIEW_TITLES: Record<AdminView, string> = {
@@ -28,6 +29,7 @@ const ADMIN_VIEW_TITLES: Record<AdminView, string> = {
   applications: '成员申请',
   members: '成员与权限',
   settings: '部署设置',
+  webhooks: '出站 Webhook',
   account: '账户与安全',
   audit: '审计日志',
 }
@@ -277,6 +279,7 @@ export function AdminPage() {
         {hasPermission('member.read') && <button className={view === 'members' ? 'is-active' : ''} aria-current={view === 'members' ? 'page' : undefined} onClick={() => navigateView('members')}><ShieldCheck size={16} aria-hidden="true" />成员与权限</button>}
         <span className="admin-nav-label">系统</span>
         {hasPermission('settings.read') && <button className={view === 'settings' ? 'is-active' : ''} aria-current={view === 'settings' ? 'page' : undefined} onClick={() => navigateView('settings')}><Settings2 size={16} aria-hidden="true" />部署设置</button>}
+        {hasPermission('webhook.read') && <button className={view === 'webhooks' ? 'is-active' : ''} aria-current={view === 'webhooks' ? 'page' : undefined} onClick={() => navigateView('webhooks')}><Send size={16} aria-hidden="true" />出站 Webhook</button>}
         {hasPermission('audit.read') && <button className={view === 'audit' ? 'is-active' : ''} aria-current={view === 'audit' ? 'page' : undefined} onClick={() => navigateView('audit')}><ScrollText size={16} aria-hidden="true" />审计日志</button>}
         <button className={view === 'account' ? 'is-active' : ''} aria-current={view === 'account' ? 'page' : undefined} onClick={() => navigateView('account')}><UserCog size={16} aria-hidden="true" />账户与安全</button>
         <div className="admin-nav-context"><Building2 size={15} aria-hidden="true" /><div><strong>身份与 RBAC 已启用</strong><span>商品与交付按当前空间隔离</span></div></div>
@@ -357,6 +360,7 @@ export function AdminPage() {
       {view === 'support' && (hasPermission('support.read') ? <SupportView token={adminToken} canManage={hasPermission('support.manage')} /> : <PermissionNotice title="售后工单" description="当前角色没有工单读取权限（support.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
       {view === 'members' && (hasPermission('member.read') ? <MembersAdminView token={adminToken} session={session.data!} canManage={hasPermission('member.manage')} /> : <PermissionNotice title="成员与权限" description="当前角色没有成员读取权限（member.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
       {view === 'settings' && <PlatformSettingsView token={adminToken} canManage={hasPermission('settings.manage')} />}
+      {view === 'webhooks' && (hasPermission('webhook.read') ? <WebhooksView token={adminToken} canManage={hasPermission('webhook.manage')} /> : <PermissionNotice title="出站 Webhook" description="当前角色没有 Webhook 权限（webhook.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
       {view === 'account' && <AccountView token={adminToken} />}
       {view === 'audit' && (hasPermission('audit.read') ? <AuditView token={adminToken} /> : <PermissionNotice title="审计日志" description="当前角色没有审计日志权限（audit.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
     </section>

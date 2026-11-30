@@ -1,0 +1,631 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+)
+
+// Outbound webhooks (v0.9.0).
+//
+// Tenants register HTTPS endpoints and subscribe them to a small set of
+// business events. Events are enqueued inside the same transaction as the
+// business change, so a delivery row exists if and only if the change
+// committed. A dispatcher claims due rows with FOR UPDATE SKIP LOCKED and
+// POSTs a signed JSON body, retrying with exponential backoff before the row
+// settles into DEAD. Secrets are encrypted with the same AES-GCM key
+// derivation as operator MFA secrets and are only echoed once, on create or
+// rotate.
+
+const (
+	webhookEndpointLimit  = 10
+	webhookURLMaxLength   = 2048
+	webhookNameMaxRunes   = 80
+	webhookDescriptionMax = 300
+	webhookMaxAttempts    = 5
+	webhookHTTPTimeout    = 5 * time.Second
+	webhookDeliveryPage   = 50
+	webhookDeliveryMax    = 200
+	webhookLastErrorMax   = 500
+	webhookDispatchBatch  = 10
+)
+
+// webhookEvents is the closed event catalogue exposed to tenants.
+var webhookEventOrder = []string{"refund.applied", "ticket.created", "ticket.replied"}
+
+var webhookEvents = map[string]struct{}{
+	"refund.applied": {},
+	"ticket.created": {},
+	"ticket.replied": {},
+}
+
+// webhookRetryDelays is the backoff table. A delivery failing for the fifth
+// time becomes DEAD; the delays line up with attempts 1..4.
+var webhookRetryDelays = []time.Duration{
+	30 * time.Second,
+	2 * time.Minute,
+	10 * time.Minute,
+	time.Hour,
+	6 * time.Hour,
+}
+
+type webhookEndpoint struct {
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	URL            string     `json:"url"`
+	Events         []string   `json:"events"`
+	Enabled        bool       `json:"enabled"`
+	Description    string     `json:"description"`
+	LastDeliveryAt *time.Time `json:"last_delivery_at"`
+	LastStatus     string     `json:"last_status"`
+	FailureCount   int        `json:"failure_count"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+type webhookEndpointInput struct {
+	Name        string   `json:"name"`
+	URL         string   `json:"url"`
+	Events      []string `json:"events"`
+	Enabled     *bool    `json:"enabled"`
+	Description string   `json:"description"`
+}
+
+type webhookDelivery struct {
+	ID             string          `json:"id"`
+	EndpointID     string          `json:"endpoint_id"`
+	EndpointName   string          `json:"endpoint_name"`
+	Event          string          `json:"event"`
+	Payload        json.RawMessage `json:"payload"`
+	Status         string          `json:"status"`
+	Attempts       int             `json:"attempts"`
+	NextAttemptAt  time.Time       `json:"next_attempt_at"`
+	ResponseStatus *int            `json:"response_status"`
+	LastError      string          `json:"last_error"`
+	DeliveredAt    *time.Time      `json:"delivered_at"`
+	CreatedAt      time.Time       `json:"created_at"`
+}
+
+func (input *webhookEndpointInput) normalize() {
+	input.Name = strings.TrimSpace(input.Name)
+	input.URL = strings.TrimSpace(input.URL)
+	input.Description = strings.TrimSpace(input.Description)
+	seen := make(map[string]struct{}, len(input.Events))
+	events := make([]string, 0, len(input.Events))
+	for _, event := range input.Events {
+		event = strings.ToLower(strings.TrimSpace(event))
+		if event == "" {
+			continue
+		}
+		if _, ok := webhookEvents[event]; !ok {
+			input.Events = nil
+			return
+		}
+		if _, dup := seen[event]; dup {
+			continue
+		}
+		seen[event] = struct{}{}
+		events = append(events, event)
+	}
+	input.Events = events
+}
+
+func (input webhookEndpointInput) valid(environment string) bool {
+	if input.Name == "" || len([]rune(input.Name)) > webhookNameMaxRunes {
+		return false
+	}
+	if len(input.Description) > webhookDescriptionMax {
+		return false
+	}
+	if len(input.URL) == 0 || len(input.URL) > webhookURLMaxLength {
+		return false
+	}
+	if !validWebhookURL(input.URL, environment) {
+		return false
+	}
+	return len(input.Events) > 0
+}
+
+// validWebhookURL requires HTTPS in every environment; plain HTTP is only
+// tolerated for loopback development receivers.
+func validWebhookURL(raw, environment string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	if parsed.Scheme == "https" {
+		return true
+	}
+	if parsed.Scheme != "http" || environment == "production" {
+		return false
+	}
+	host := parsed.Hostname()
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func randomWebhookSecret() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+func webhookPayloadBody(deliveryID, event string, createdAt time.Time, data any) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"id":         deliveryID,
+		"event":      event,
+		"created_at": createdAt.UTC().Format(time.RFC3339),
+		"data":       data,
+	})
+}
+
+// webhookSignature is the documented header form: sha256=<hex HMAC(secret,
+// timestamp + "." + body)>.
+func webhookSignature(secret []byte, timestamp string, body []byte) string {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte("."))
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func truncateWebhookError(value string) string {
+	value = strings.TrimSpace(value)
+	if len([]rune(value)) <= webhookLastErrorMax {
+		return value
+	}
+	return string([]rune(value)[:webhookLastErrorMax])
+}
+
+// enqueueWebhookEvent records one delivery per enabled endpoint subscribed to
+// the event. It must run inside the caller's transaction so a rolled-back
+// business change never leaves a delivery behind.
+func (a *App) enqueueWebhookEvent(ctx context.Context, tx pgx.Tx, tenantID, event string, data any) error {
+	rows, err := tx.Query(ctx, `SELECT id, secret_cipher FROM webhook_endpoints WHERE tenant_id=$1 AND enabled AND $2 = ANY(events)`, tenantID, event)
+	if err != nil {
+		return err
+	}
+	type endpointSecret struct{ id, cipher string }
+	endpoints := make([]endpointSecret, 0, 4)
+	for rows.Next() {
+		var item endpointSecret
+		if err := rows.Scan(&item.id, &item.cipher); err != nil {
+			rows.Close()
+			return err
+		}
+		endpoints = append(endpoints, item)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(endpoints) == 0 {
+		return nil
+	}
+	for _, endpoint := range endpoints {
+		deliveryID, err := randomID()
+		if err != nil {
+			return err
+		}
+		createdAt := time.Now().UTC()
+		body, err := webhookPayloadBody(deliveryID, event, createdAt, data)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO webhook_deliveries (id, tenant_id, endpoint_id, event, payload, status, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,'PENDING',NOW(),NOW())`, deliveryID, tenantID, endpoint.id, event, body); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// --- operator API -----------------------------------------------------------
+
+func (a *App) listWebhooks(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	rows, err := a.db.Query(r.Context(), `SELECT id, name, url, events, enabled, description, last_delivery_at, COALESCE(last_status,''), failure_count, created_at, updated_at FROM webhook_endpoints WHERE tenant_id=$1 ORDER BY created_at DESC`, identity.TenantID)
+	if err != nil {
+		a.logError(r, "list webhook endpoints failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Webhook endpoints could not be loaded.")
+		return
+	}
+	defer rows.Close()
+	items := make([]webhookEndpoint, 0)
+	for rows.Next() {
+		var item webhookEndpoint
+		if err := rows.Scan(&item.ID, &item.Name, &item.URL, &item.Events, &item.Enabled, &item.Description, &item.LastDeliveryAt, &item.LastStatus, &item.FailureCount, &item.CreatedAt, &item.UpdatedAt); err != nil {
+			a.logError(r, "scan webhook endpoint failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Webhook endpoints could not be loaded.")
+			return
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		a.logError(r, "iterate webhook endpoints failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Webhook endpoints could not be loaded.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items), "events": webhookEventOrder})
+}
+
+func (a *App) createWebhook(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	var input webhookEndpointInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "The request body is not valid JSON.")
+		return
+	}
+	input.normalize()
+	if !input.valid(a.cfg.Environment) {
+		writeError(w, http.StatusBadRequest, "invalid_webhook", "Provide a name, an HTTPS URL, and at least one supported event.")
+		return
+	}
+	var count int
+	if err := a.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM webhook_endpoints WHERE tenant_id=$1`, identity.TenantID).Scan(&count); err != nil {
+		a.logError(r, "count webhook endpoints failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
+		return
+	}
+	if count >= webhookEndpointLimit {
+		writeError(w, http.StatusConflict, "webhook_limit_reached", "A tenant can configure at most 10 webhook endpoints.")
+		return
+	}
+	secret, err := randomWebhookSecret()
+	if err != nil {
+		a.logError(r, "generate webhook secret failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
+		return
+	}
+	cipher, err := a.encryptMFASecret(secret)
+	if err != nil {
+		a.logError(r, "encrypt webhook secret failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
+		return
+	}
+	enabled := true
+	if input.Enabled != nil {
+		enabled = *input.Enabled
+	}
+	id, err := randomID()
+	if err != nil {
+		a.logError(r, "generate webhook id failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
+		return
+	}
+	var item webhookEndpoint
+	err = a.db.QueryRow(r.Context(), `INSERT INTO webhook_endpoints (id, tenant_id, name, url, secret_cipher, events, enabled, description) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, name, url, events, enabled, description, last_delivery_at, COALESCE(last_status,''), failure_count, created_at, updated_at`, id, identity.TenantID, input.Name, input.URL, cipher, input.Events, enabled, input.Description).Scan(&item.ID, &item.Name, &item.URL, &item.Events, &item.Enabled, &item.Description, &item.LastDeliveryAt, &item.LastStatus, &item.FailureCount, &item.CreatedAt, &item.UpdatedAt)
+	if err != nil {
+		a.logError(r, "insert webhook endpoint failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
+		return
+	}
+	a.recordOperatorAuditSimple(r, identity.TenantID, "WEBHOOK_CREATED", item.ID, identity.Username)
+	writeJSON(w, http.StatusCreated, map[string]any{"webhook": item, "secret": secret})
+}
+
+func (a *App) updateWebhook(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	var input webhookEndpointInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "The request body is not valid JSON.")
+		return
+	}
+	input.normalize()
+	if !input.valid(a.cfg.Environment) {
+		writeError(w, http.StatusBadRequest, "invalid_webhook", "Provide a name, an HTTPS URL, and at least one supported event.")
+		return
+	}
+	enabled := true
+	if input.Enabled != nil {
+		enabled = *input.Enabled
+	}
+	var item webhookEndpoint
+	err := a.db.QueryRow(r.Context(), `UPDATE webhook_endpoints SET name=$3, url=$4, events=$5, enabled=$6, description=$7, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 RETURNING id, name, url, events, enabled, description, last_delivery_at, COALESCE(last_status,''), failure_count, created_at, updated_at`, chi.URLParam(r, "webhookID"), identity.TenantID, input.Name, input.URL, input.Events, enabled, input.Description).Scan(&item.ID, &item.Name, &item.URL, &item.Events, &item.Enabled, &item.Description, &item.LastDeliveryAt, &item.LastStatus, &item.FailureCount, &item.CreatedAt, &item.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "webhook_not_found", "Webhook endpoint was not found.")
+		return
+	}
+	if err != nil {
+		a.logError(r, "update webhook endpoint failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be updated.")
+		return
+	}
+	a.recordOperatorAuditSimple(r, identity.TenantID, "WEBHOOK_UPDATED", item.ID, identity.Username)
+	writeJSON(w, http.StatusOK, map[string]any{"webhook": item})
+}
+
+func (a *App) deleteWebhook(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	tag, err := a.db.Exec(r.Context(), `DELETE FROM webhook_endpoints WHERE id=$1 AND tenant_id=$2`, chi.URLParam(r, "webhookID"), identity.TenantID)
+	if err != nil {
+		a.logError(r, "delete webhook endpoint failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be deleted.")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "webhook_not_found", "Webhook endpoint was not found.")
+		return
+	}
+	a.recordOperatorAuditSimple(r, identity.TenantID, "WEBHOOK_DELETED", chi.URLParam(r, "webhookID"), identity.Username)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "DELETED"})
+}
+
+func (a *App) rotateWebhookSecret(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	secret, err := randomWebhookSecret()
+	if err != nil {
+		a.logError(r, "generate webhook secret failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The secret could not be rotated.")
+		return
+	}
+	cipher, err := a.encryptMFASecret(secret)
+	if err != nil {
+		a.logError(r, "encrypt webhook secret failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The secret could not be rotated.")
+		return
+	}
+	tag, err := a.db.Exec(r.Context(), `UPDATE webhook_endpoints SET secret_cipher=$3, updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, chi.URLParam(r, "webhookID"), identity.TenantID, cipher)
+	if err != nil {
+		a.logError(r, "rotate webhook secret failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The secret could not be rotated.")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "webhook_not_found", "Webhook endpoint was not found.")
+		return
+	}
+	a.recordOperatorAuditSimple(r, identity.TenantID, "WEBHOOK_SECRET_ROTATED", chi.URLParam(r, "webhookID"), identity.Username)
+	writeJSON(w, http.StatusOK, map[string]any{"secret": secret})
+}
+
+func (a *App) testWebhook(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	var endpointID, rawURL, cipher string
+	err := a.db.QueryRow(r.Context(), `SELECT id, url, secret_cipher FROM webhook_endpoints WHERE id=$1 AND tenant_id=$2`, chi.URLParam(r, "webhookID"), identity.TenantID).Scan(&endpointID, &rawURL, &cipher)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "webhook_not_found", "Webhook endpoint was not found.")
+		return
+	}
+	if err != nil {
+		a.logError(r, "load webhook endpoint failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The test delivery could not be sent.")
+		return
+	}
+	secret, err := a.decryptMFASecret(cipher)
+	if err != nil {
+		a.logError(r, "decrypt webhook secret failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The test delivery could not be sent.")
+		return
+	}
+	deliveryID, err := randomID()
+	if err != nil {
+		a.logError(r, "generate webhook delivery id failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The test delivery could not be sent.")
+		return
+	}
+	body, err := webhookPayloadBody(deliveryID, "test", time.Now().UTC(), map[string]any{"message": "NOVER webhook test delivery"})
+	if err != nil {
+		a.logError(r, "encode webhook test payload failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The test delivery could not be sent.")
+		return
+	}
+	statusCode, err := deliverWebhook(r.Context(), rawURL, secret, deliveryID, "test", body)
+	lastStatus := "DELIVERED"
+	if err != nil || statusCode < 200 || statusCode > 299 {
+		lastStatus = "FAILED"
+	}
+	_, _ = a.db.Exec(r.Context(), `UPDATE webhook_endpoints SET last_delivery_at=NOW(), last_status=$3, failure_count=CASE WHEN $3='FAILED' THEN failure_count+1 ELSE 0 END WHERE id=$1 AND tenant_id=$2`, endpointID, identity.TenantID, lastStatus)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "status_code": statusCode, "error": truncateWebhookError(err.Error())})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": statusCode >= 200 && statusCode <= 299, "status_code": statusCode})
+}
+
+func (a *App) listWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	if status != "" && status != "PENDING" && status != "DELIVERED" && status != "FAILED" && status != "DEAD" {
+		writeError(w, http.StatusBadRequest, "invalid_webhook", "Use status PENDING, DELIVERED, FAILED, or DEAD.")
+		return
+	}
+	limit, offset, err := parsePagination(r, webhookDeliveryPage, webhookDeliveryMax)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_pagination", "Use a limit between 1 and 200 and a non-negative offset.")
+		return
+	}
+	endpointID := strings.TrimSpace(r.URL.Query().Get("endpoint_id"))
+	var total int
+	if err := a.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM webhook_deliveries WHERE tenant_id=$1 AND ($2='' OR endpoint_id=$2) AND ($3='' OR status=$3)`, identity.TenantID, endpointID, status).Scan(&total); err != nil {
+		a.logError(r, "count webhook deliveries failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Deliveries could not be loaded.")
+		return
+	}
+	rows, err := a.db.Query(r.Context(), `SELECT d.id, d.endpoint_id, COALESCE(e.name,''), d.event, d.payload, d.status, d.attempts, d.next_attempt_at, d.response_status, COALESCE(d.last_error,''), d.delivered_at, d.created_at FROM webhook_deliveries d LEFT JOIN webhook_endpoints e ON e.id=d.endpoint_id AND e.tenant_id=d.tenant_id WHERE d.tenant_id=$1 AND ($2='' OR d.endpoint_id=$2) AND ($3='' OR d.status=$3) ORDER BY d.created_at DESC, d.id DESC LIMIT $4 OFFSET $5`, identity.TenantID, endpointID, status, limit, offset)
+	if err != nil {
+		a.logError(r, "list webhook deliveries failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Deliveries could not be loaded.")
+		return
+	}
+	defer rows.Close()
+	items := make([]webhookDelivery, 0)
+	for rows.Next() {
+		var item webhookDelivery
+		if err := rows.Scan(&item.ID, &item.EndpointID, &item.EndpointName, &item.Event, &item.Payload, &item.Status, &item.Attempts, &item.NextAttemptAt, &item.ResponseStatus, &item.LastError, &item.DeliveredAt, &item.CreatedAt); err != nil {
+			a.logError(r, "scan webhook delivery failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Deliveries could not be loaded.")
+			return
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		a.logError(r, "iterate webhook deliveries failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Deliveries could not be loaded.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total, "limit": limit, "offset": offset, "has_more": offset+len(items) < total})
+}
+
+func (a *App) replayWebhookDelivery(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	tag, err := a.db.Exec(r.Context(), `UPDATE webhook_deliveries SET status='PENDING', attempts=0, next_attempt_at=NOW(), last_error='', updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND status IN ('FAILED','DEAD')`, chi.URLParam(r, "deliveryID"), identity.TenantID)
+	if err != nil {
+		a.logError(r, "replay webhook delivery failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The delivery could not be replayed.")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "webhook_not_found", "A failed or dead delivery with that id was not found.")
+		return
+	}
+	a.recordOperatorAuditSimple(r, identity.TenantID, "WEBHOOK_DELIVERY_REPLAYED", chi.URLParam(r, "deliveryID"), identity.Username)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "PENDING"})
+}
+
+// --- dispatcher -------------------------------------------------------------
+
+// deliverWebhook performs one signed POST and returns the HTTP status code.
+func deliverWebhook(ctx context.Context, rawURL, secret, deliveryID, event string, body []byte) (int, error) {
+	timestamp := fmt.Sprintf("%d", time.Now().Unix())
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("User-Agent", "NOVER-Webhooks/0.9")
+	request.Header.Set("X-NOVER-Timestamp", timestamp)
+	request.Header.Set("X-NOVER-Event", event)
+	request.Header.Set("X-NOVER-Delivery", deliveryID)
+	request.Header.Set("X-NOVER-Signature", webhookSignature([]byte(secret), timestamp, body))
+	client := &http.Client{Timeout: webhookHTTPTimeout}
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, err
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4<<10))
+	return response.StatusCode, nil
+}
+
+// processWebhookBatch claims and delivers up to limit due rows. It returns how
+// many rows it attempted. Tests call this directly instead of starting the
+// polling goroutine.
+func (a *App) processWebhookBatch(ctx context.Context, limit int) (int, error) {
+	if limit <= 0 {
+		limit = webhookDispatchBatch
+	}
+	rows, err := a.db.Query(ctx, `
+		WITH claimed AS (
+			SELECT id FROM webhook_deliveries
+			WHERE status='PENDING' AND next_attempt_at<=NOW()
+			ORDER BY next_attempt_at
+			LIMIT $1
+			FOR UPDATE SKIP LOCKED
+		)
+		SELECT d.id, d.tenant_id, d.endpoint_id, d.event, d.payload, d.attempts, e.url, e.secret_cipher
+		FROM webhook_deliveries d
+		JOIN claimed c ON c.id=d.id
+		JOIN webhook_endpoints e ON e.id=d.endpoint_id AND e.tenant_id=d.tenant_id
+		ORDER BY d.next_attempt_at`, limit)
+	if err != nil {
+		return 0, err
+	}
+	type pending struct {
+		id, tenantID, endpointID, event string
+		payload                         []byte
+		attempts                        int
+		url, cipher                     string
+	}
+	items := make([]pending, 0, limit)
+	for rows.Next() {
+		var item pending
+		if err := rows.Scan(&item.id, &item.tenantID, &item.endpointID, &item.event, &item.payload, &item.attempts, &item.url, &item.cipher); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		items = append(items, item)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, item := range items {
+		secret, err := a.decryptMFASecret(item.cipher)
+		if err != nil {
+			a.recordWebhookFailure(ctx, item.id, item.tenantID, item.endpointID, item.attempts, 0, "secret decryption failed")
+			continue
+		}
+		statusCode, deliverErr := deliverWebhook(ctx, item.url, secret, item.id, item.event, item.payload)
+		if deliverErr == nil && statusCode >= 200 && statusCode <= 299 {
+			_, _ = a.db.Exec(ctx, `UPDATE webhook_deliveries SET status='DELIVERED', attempts=attempts+1, response_status=$2, last_error='', delivered_at=NOW(), updated_at=NOW() WHERE id=$1`, item.id, statusCode)
+			_, _ = a.db.Exec(ctx, `UPDATE webhook_endpoints SET last_delivery_at=NOW(), last_status='DELIVERED', failure_count=0 WHERE id=$1 AND tenant_id=$2`, item.endpointID, item.tenantID)
+			continue
+		}
+		message := "non-2xx response"
+		if deliverErr != nil {
+			message = deliverErr.Error()
+		} else {
+			message = fmt.Sprintf("HTTP %d", statusCode)
+		}
+		a.recordWebhookFailure(ctx, item.id, item.tenantID, item.endpointID, item.attempts, statusCode, message)
+	}
+	return len(items), nil
+}
+
+func (a *App) recordWebhookFailure(ctx context.Context, deliveryID, tenantID, endpointID string, attempts, statusCode int, message string) {
+	attempts++
+	status := "PENDING"
+	next := time.Now().UTC()
+	if attempts >= webhookMaxAttempts {
+		status = "DEAD"
+		next = time.Now().UTC()
+	} else {
+		next = next.Add(webhookRetryDelays[attempts-1])
+	}
+	_, _ = a.db.Exec(ctx, `UPDATE webhook_deliveries SET status=$2, attempts=$3, next_attempt_at=$4, response_status=NULLIF($5,0), last_error=$6, updated_at=NOW() WHERE id=$1`, deliveryID, status, attempts, next, statusCode, truncateWebhookError(message))
+	_, _ = a.db.Exec(ctx, `UPDATE webhook_endpoints SET last_delivery_at=NOW(), last_status='FAILED', failure_count=failure_count+1 WHERE id=$1 AND tenant_id=$2`, endpointID, tenantID)
+}
+
+// RunWebhookDispatcher polls due deliveries until the context is cancelled.
+func (a *App) RunWebhookDispatcher(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		if _, err := a.processWebhookBatch(ctx, webhookDispatchBatch); err != nil {
+			a.logger.Error("webhook dispatcher tick failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// mountOperatorWebhookRoutes registers the webhook management API. The Lead
+// calls it inside the operator group in app.go.
+func (a *App) mountOperatorWebhookRoutes(r chi.Router) {
+	r.With(a.requirePermission(permissionWebhookRead)).Get("/webhooks", a.listWebhooks)
+	r.With(a.requirePermission(permissionWebhookManage)).Post("/webhooks", a.createWebhook)
+	r.With(a.requirePermission(permissionWebhookManage)).Put("/webhooks/{webhookID}", a.updateWebhook)
+	r.With(a.requirePermission(permissionWebhookManage)).Delete("/webhooks/{webhookID}", a.deleteWebhook)
+	r.With(a.requirePermission(permissionWebhookManage)).Post("/webhooks/{webhookID}/rotate-secret", a.rotateWebhookSecret)
+	r.With(a.requirePermission(permissionWebhookManage)).Post("/webhooks/{webhookID}/test", a.testWebhook)
+	r.With(a.requirePermission(permissionWebhookRead)).Get("/webhooks/deliveries", a.listWebhookDeliveries)
+	r.With(a.requirePermission(permissionWebhookManage)).Post("/webhooks/deliveries/{deliveryID}/replay", a.replayWebhookDelivery)
+}

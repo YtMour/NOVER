@@ -24,7 +24,7 @@ type App struct {
 
 func New(pool *pgxpool.Pool, cfg config.Config, logger *slog.Logger) *App {
 	return &App{
-		db: pool, cfg: cfg, logger: logger, limit: newRateLimiter(),
+		db: pool, cfg: cfg, logger: logger, limit: newRateLimiter(cfg.RedisURL),
 		metrics:   metricspkg.New(buildinfo.Version, buildinfo.Commit),
 		startedAt: time.Now(),
 	}
@@ -74,6 +74,8 @@ func (a *App) Handler() http.Handler {
 			r.Post("/sessions/revoke-others", a.revokeOtherOperatorSessions)
 			r.With(a.requirePermission(permissionAuditRead)).Get("/audit-events", a.listAuditEvents)
 			a.mountOperatorAuditExportRoutes(r)
+			a.mountOperatorAuditJobRoutes(r)
+			a.mountOperatorWebhookRoutes(r)
 			r.With(a.requirePermission(permissionApplicationRead)).Get("/applications", a.listJoinApplications)
 			r.With(a.requirePermission(permissionApplicationReview)).Post("/applications/{applicationID}/review", a.reviewJoinApplication)
 			r.With(a.requirePermission(permissionSettingsRead)).Get("/settings", a.getPlatformSettings)

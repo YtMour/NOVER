@@ -15,8 +15,16 @@ const (
 
 // markRefundProvenance stores how and why a redemption code was refunded. The
 // caller has already moved the code to REFUNDED inside the same transaction, so
-// the provenance and the status change commit or roll back together.
-func markRefundProvenance(ctx context.Context, tx pgx.Tx, codeID, tenantID, source, reason string) error {
+// the provenance, the status change, and the outbound webhook delivery commit
+// or roll back together.
+func (a *App) markRefundProvenance(ctx context.Context, tx pgx.Tx, codeID, tenantID, source, reason string) error {
 	_, err := tx.Exec(ctx, `UPDATE redeem_codes SET refund_source=$3, refund_reason=$4, refunded_at=NOW() WHERE id=$1 AND tenant_id=$2`, codeID, tenantID, source, reason)
-	return err
+	if err != nil {
+		return err
+	}
+	return a.enqueueWebhookEvent(ctx, tx, tenantID, "refund.applied", map[string]any{
+		"code_id": codeID,
+		"source":  source,
+		"reason":  reason,
+	})
 }

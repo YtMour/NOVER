@@ -11,6 +11,8 @@ func setRequiredConfig(t *testing.T) {
 	t.Setenv("REDEEM_HMAC_KEY", "test-redeem-hmac-key-with-32-bytes-min")
 	t.Setenv("ACCESS_TOKEN_KEY", "test-access-token-key-with-32-bytes-min")
 	t.Setenv("MAX_UPLOAD_BYTES", "1024")
+	// Keep optional Redis off unless a test turns it on.
+	t.Setenv("REDIS_URL", "")
 }
 
 func TestLoadDevelopmentConfig(t *testing.T) {
@@ -92,5 +94,63 @@ func TestLoadRejectsShortOperatorTokenPrevious(t *testing.T) {
 	t.Setenv("OPERATOR_TOKEN_KEY_PREVIOUS", "too-short-for-rotation")
 	if _, err := Load(); err == nil {
 		t.Fatal("previous operator token key shorter than 32 characters should be rejected")
+	}
+}
+
+func TestLoadWithoutRedisURLKeepsProcessLocalLimits(t *testing.T) {
+	setRequiredConfig(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RedisURL != "" {
+		t.Fatalf("RedisURL = %q, want empty", cfg.RedisURL)
+	}
+}
+
+func TestLoadAcceptsRedisURL(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "host and port", raw: "redis://127.0.0.1:6379", want: "redis://127.0.0.1:6379"},
+		{name: "password and database", raw: "redis://:s3cret@redis.internal:6380/2", want: "redis://:s3cret@redis.internal:6380/2"},
+		{name: "surrounding whitespace", raw: "  redis://redis:6379/0  ", want: "redis://redis:6379/0"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			setRequiredConfig(t)
+			t.Setenv("REDIS_URL", test.raw)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.RedisURL != test.want {
+				t.Fatalf("RedisURL = %q, want %q", cfg.RedisURL, test.want)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidRedisURL(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{name: "tls scheme", raw: "rediss://127.0.0.1:6379"},
+		{name: "wrong scheme", raw: "http://127.0.0.1:6379"},
+		{name: "missing port is not enough for a bad host", raw: "redis://:6379"},
+		{name: "bad port", raw: "redis://127.0.0.1:redis"},
+		{name: "bad database", raw: "redis://127.0.0.1:6379/cache"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			setRequiredConfig(t)
+			t.Setenv("REDIS_URL", test.raw)
+			if _, err := Load(); err == nil {
+				t.Fatalf("REDIS_URL %q should be rejected at startup", test.raw)
+			}
+		})
 	}
 }

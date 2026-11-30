@@ -21,18 +21,20 @@ const (
 	permissionSettingsManage    permission = "settings.manage"
 	permissionSupportRead       permission = "support.read"
 	permissionSupportManage     permission = "support.manage"
+	permissionWebhookRead       permission = "webhook.read"
+	permissionWebhookManage     permission = "webhook.manage"
 )
 
 var tenantRolePermissions = map[string][]permission{
-	"OWNER":       {permissionProductRead, permissionProductWrite, permissionProductPublish, permissionFulfillmentWrite, permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionMemberRead, permissionMemberManage, permissionAuditRead, permissionSupportRead, permissionSupportManage},
-	"ADMIN":       {permissionProductRead, permissionProductWrite, permissionProductPublish, permissionFulfillmentWrite, permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionMemberRead, permissionMemberManage, permissionAuditRead, permissionSupportRead, permissionSupportManage},
+	"OWNER":       {permissionProductRead, permissionProductWrite, permissionProductPublish, permissionFulfillmentWrite, permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionMemberRead, permissionMemberManage, permissionAuditRead, permissionSupportRead, permissionSupportManage, permissionWebhookRead, permissionWebhookManage},
+	"ADMIN":       {permissionProductRead, permissionProductWrite, permissionProductPublish, permissionFulfillmentWrite, permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionMemberRead, permissionMemberManage, permissionAuditRead, permissionSupportRead, permissionSupportManage, permissionWebhookRead, permissionWebhookManage},
 	"EDITOR":      {permissionProductRead, permissionProductWrite, permissionSupportRead},
 	"FULFILLMENT": {permissionProductRead, permissionFulfillmentWrite, permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionSupportRead, permissionSupportManage},
 	"ANALYST":     {permissionProductRead, permissionActivityRead, permissionSupportRead},
 }
 
 var platformRolePermissions = map[string][]permission{
-	"PLATFORM_OWNER":   {permissionApplicationRead, permissionApplicationReview, permissionSettingsRead, permissionSettingsManage},
+	"PLATFORM_OWNER":   {permissionApplicationRead, permissionApplicationReview, permissionSettingsRead, permissionSettingsManage, permissionWebhookRead, permissionWebhookManage},
 	"PLATFORM_SUPPORT": {permissionApplicationRead, permissionSettingsRead},
 	"PLATFORM_AUDITOR": {permissionApplicationRead, permissionSettingsRead},
 }
@@ -59,7 +61,7 @@ func permissionNames(identity operatorIdentity) []string {
 		permissionProductRead, permissionProductWrite, permissionProductPublish, permissionFulfillmentWrite,
 		permissionCodeIssue, permissionCodeManage, permissionActivityRead, permissionMemberRead, permissionMemberManage,
 		permissionAuditRead, permissionApplicationRead, permissionApplicationReview, permissionSettingsRead, permissionSettingsManage,
-		permissionSupportRead, permissionSupportManage,
+		permissionSupportRead, permissionSupportManage, permissionWebhookRead, permissionWebhookManage,
 	}
 	result := make([]string, 0, len(set))
 	for _, item := range ordered {

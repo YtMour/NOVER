@@ -216,7 +216,7 @@ func (a *App) updateCodeAction(w http.ResponseWriter, r *http.Request) {
 	// Manual refunds record their provenance on the code row so the console can
 	// distinguish an operator refund from an external webhook refund.
 	if input.Action == "REFUND" {
-		if err := markRefundProvenance(r.Context(), tx, chi.URLParam(r, "codeID"), tenantID, refundSourceManual, input.Reason); err != nil {
+		if err := a.markRefundProvenance(r.Context(), tx, chi.URLParam(r, "codeID"), tenantID, refundSourceManual, input.Reason); err != nil {
 			a.logError(r, "record manual refund provenance failed", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "The code action could not be completed.")
 			return

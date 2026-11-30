@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/YtMour/NOVER/server/internal/redisx"
 )
 
 type Config struct {
@@ -25,6 +27,11 @@ type Config struct {
 	OperatorAPIPath       string
 	DefaultTenantName     string
 	DownloadTTLSeconds    int
+	// RedisURL is optional. When set, rate-limit counters are shared across
+	// instances; when empty the API keeps process-local counters. It is
+	// validated at startup so a typo fails fast instead of silently leaving
+	// every instance with its own quota.
+	RedisURL string
 }
 
 func Load() (Config, error) {
@@ -51,6 +58,7 @@ func Load() (Config, error) {
 		OperatorAPIPath:     env("OPERATOR_API_PATH", "cp-7f3c"),
 		DefaultTenantName:   env("DEFAULT_TENANT_NAME", "知屿默认空间"),
 		DownloadTTLSeconds:  300,
+		RedisURL:            strings.TrimSpace(os.Getenv("REDIS_URL")),
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
@@ -84,6 +92,14 @@ func Load() (Config, error) {
 	}
 	if !validRouteSegment(cfg.OperatorAPIPath) {
 		return Config{}, errors.New("OPERATOR_API_PATH must be a 4-64 character lowercase route segment")
+	}
+	// Optional shared rate limiting. A malformed URL must fail startup: a
+	// silent fallback would hide a typo and leave instances with private
+	// quotas while the operator believes the counter is shared.
+	if cfg.RedisURL != "" {
+		if _, err := redisx.ParseURL(cfg.RedisURL); err != nil {
+			return Config{}, fmt.Errorf("REDIS_URL is invalid: %w", err)
+		}
 	}
 	if cfg.Environment == "production" && (cfg.AdminUsername == "admin" || cfg.AdminPassword == "admin" || string(cfg.OperatorTokenKey) == "local-operator-token-key-change-me-0123456789" || string(cfg.RedeemHMACKey) == "local-redeem-hmac-key-change-me-0123456789" || string(cfg.AccessTokenKey) == "local-access-token-key-change-me-0123456789") {
 		return Config{}, errors.New("production environment requires replacing the sample credentials and secrets")

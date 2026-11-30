@@ -163,7 +163,7 @@ docker compose --profile ops run --rm migrate -apply       # 应用待执行迁�
 - 状态：`400` 参数/格式；`401` 未登录或凭证失效；`403` 权限不足；`404` 不存在或按租户隐藏；`409` 状态冲突/不可变；`410` 已过期；`413` 过大；`429` 限流（带 `Retry-After`）；`503` 依赖不可用。
 - 运营 API 需 `Authorization: Bearer <operator-session>`；买家交付需 `Bearer <access_token>`；响应带 `X-Request-Id`。
 - 列表分页：`limit` / `offset` 与 `total` / `has_more`，非法参数返回 `invalid_pagination`。
-- 常见错误码：`operator_auth_required`、`operator_permission_required`、`release_in_use`、`asset_immutable`、`delivery_asset_required`、`download_limit_reached`、`invalid_pagination`、`invalid_product_filter`、`invalid_attachment`、`attachment_too_large`、`attachment_type_unsupported`、`attachment_limit_reached`、`ticket_closed`、`asset_type_unsupported`、`upload_type_mismatch`、`upload_archive_rejected`、`invalid_audit_export`、`invalid_security_settings`、`mfa_required_self`、`mfa_enrollment_required`。
+- 常见错误码：`operator_auth_required`、`operator_permission_required`、`release_in_use`、`asset_immutable`、`delivery_asset_required`、`download_limit_reached`、`invalid_pagination`、`invalid_product_filter`、`invalid_attachment`、`attachment_too_large`、`attachment_type_unsupported`、`attachment_limit_reached`、`ticket_closed`、`asset_type_unsupported`、`upload_type_mismatch`、`upload_archive_rejected`、`invalid_audit_export`、`invalid_security_settings`、`mfa_required_self`、`mfa_enrollment_required`、`invalid_webhook`、`webhook_not_found`、`webhook_limit_reached`、`export_not_found`。
 
 ## 10. 测试要求
 
@@ -189,7 +189,7 @@ docker compose --profile ops run --rm migrate -apply       # 应用待执行迁�
 - [docs/design-system.md](docs/design-system.md)：视觉设计系统与 UX/可访问性规范
 - [docs/admin-saas-design.md](docs/admin-saas-design.md)：控制台与 SaaS 设计
 - [docs/roadmap.md](docs/roadmap.md)：迭代路线
-- [docs/audit-split.md](docs/audit-split.md)、[docs/audit-2026-11-19.md](docs/audit-2026-11-19.md)、[docs/audit-2026-11-19-v0.3.0.md](docs/audit-2026-11-19-v0.3.0.md)、[docs/audit-2026-11-19-v0.4.0.md](docs/audit-2026-11-19-v0.4.0.md)、[docs/audit-2026-11-19-v0.5.0.md](docs/audit-2026-11-19-v0.5.0.md)、[docs/audit-2026-11-30-v0.6.0.md](docs/audit-2026-11-30-v0.6.0.md)、[docs/audit-2026-11-30-v0.7.0.md](docs/audit-2026-11-30-v0.7.0.md)、[docs/audit-2026-11-30-v0.8.0.md](docs/audit-2026-11-30-v0.8.0.md)：验收与审计证据
+- [docs/audit-split.md](docs/audit-split.md)、[docs/audit-2026-11-19.md](docs/audit-2026-11-19.md)、[docs/audit-2026-11-19-v0.3.0.md](docs/audit-2026-11-19-v0.3.0.md)、[docs/audit-2026-11-19-v0.4.0.md](docs/audit-2026-11-19-v0.4.0.md)、[docs/audit-2026-11-19-v0.5.0.md](docs/audit-2026-11-19-v0.5.0.md)、[docs/audit-2026-11-30-v0.6.0.md](docs/audit-2026-11-30-v0.6.0.md)、[docs/audit-2026-11-30-v0.7.0.md](docs/audit-2026-11-30-v0.7.0.md)、[docs/audit-2026-11-30-v0.8.0.md](docs/audit-2026-11-30-v0.8.0.md)、[docs/audit-2026-11-30-v0.9.0.md](docs/audit-2026-11-30-v0.9.0.md)：验收与审计证据
 - [CHANGELOG.md](CHANGELOG.md)：版本变更记录
 
 ## 12. 工作方式

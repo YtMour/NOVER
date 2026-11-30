@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -61,9 +62,19 @@ var auditExportCSVHeader = []string{"created_at", "actor", "action", "resource_t
 // empty limit means 1000, and from/to must be RFC3339; from must not be after to.
 func parseAuditExportFilter(r *http.Request) (auditExportFilter, error) {
 	query := r.URL.Query()
+	return parseAuditExportFilterValues(query.Get("format"), query.Get("limit"), query.Get("from"), query.Get("to"))
+}
+
+// parseAuditExportFilterValues is the shared validator behind both the
+// synchronous query string and the asynchronous job payload. Keeping one
+// function means the background export accepts exactly the same format and
+// boundary values as GET /audit-events/export, and an empty limit falls back to
+// the documented default instead of meaning "no limit" (the worker asks for no
+// limit explicitly when it queries).
+func parseAuditExportFilterValues(format, limit, from, to string) (auditExportFilter, error) {
 	filter := auditExportFilter{Format: auditExportFormatCSV, Limit: auditExportDefaultLimit}
 
-	if value := strings.TrimSpace(query.Get("format")); value != "" {
+	if value := strings.TrimSpace(format); value != "" {
 		switch normalized := strings.ToLower(value); normalized {
 		case auditExportFormatCSV, auditExportFormatJSON:
 			filter.Format = normalized
@@ -72,7 +83,7 @@ func parseAuditExportFilter(r *http.Request) (auditExportFilter, error) {
 		}
 	}
 
-	if value := strings.TrimSpace(query.Get("limit")); value != "" {
+	if value := strings.TrimSpace(limit); value != "" {
 		parsed, err := strconv.Atoi(value)
 		if err != nil || parsed < 1 || parsed > auditExportMaxLimit {
 			return auditExportFilter{}, errInvalidAuditExport
@@ -80,19 +91,19 @@ func parseAuditExportFilter(r *http.Request) (auditExportFilter, error) {
 		filter.Limit = parsed
 	}
 
-	from, err := parseAuditExportBoundary(query.Get("from"))
+	fromBound, err := parseAuditExportBoundary(from)
 	if err != nil {
 		return auditExportFilter{}, errInvalidAuditExport
 	}
-	to, err := parseAuditExportBoundary(query.Get("to"))
+	toBound, err := parseAuditExportBoundary(to)
 	if err != nil {
 		return auditExportFilter{}, errInvalidAuditExport
 	}
-	if from != nil && to != nil && from.After(*to) {
+	if fromBound != nil && toBound != nil && fromBound.After(*toBound) {
 		return auditExportFilter{}, errInvalidAuditExport
 	}
-	filter.From = from
-	filter.To = to
+	filter.From = fromBound
+	filter.To = toBound
 	return filter, nil
 }
 
@@ -135,16 +146,22 @@ func compactAuditMetadata(raw json.RawMessage) string {
 	return buffer.String()
 }
 
-// writeAuditExportCSV writes the header plus one row per event. encoding/csv
-// provides platform-independent quoting, so commas, quotes, and newlines inside
-// actor/action/metadata values cannot shift columns.
-func writeAuditExportCSV(w http.ResponseWriter, items []auditExportItem, generatedAt time.Time) error {
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="audit-events-`+generatedAt.UTC().Format("20060102")+`.csv"`)
-	w.WriteHeader(http.StatusOK)
-	writer := csv.NewWriter(w)
+// auditExportDownloadFileName is the one naming rule for both the synchronous
+// response header and the background file download. Keep it date-based so an
+// operator sees which day an export belongs to, independent of job ids.
+func auditExportDownloadFileName(generatedAt time.Time, format string) string {
+	return "audit-events-" + generatedAt.UTC().Format("20060102") + "." + format
+}
+
+// renderAuditExportCSV builds the same bytes the synchronous download streams:
+// header plus one row per event, with encoding/csv handling quoting so commas,
+// quotes, and newlines inside values cannot shift columns. The background job
+// writes these bytes to disk verbatim.
+func renderAuditExportCSV(items []auditExportItem) ([]byte, error) {
+	var buffer bytes.Buffer
+	writer := csv.NewWriter(&buffer)
 	if err := writer.Write(auditExportCSVHeader); err != nil {
-		return err
+		return nil, err
 	}
 	for _, item := range items {
 		record := []string{
@@ -156,11 +173,87 @@ func writeAuditExportCSV(w http.ResponseWriter, items []auditExportItem, generat
 			compactAuditMetadata(item.Metadata),
 		}
 		if err := writer.Write(record); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	writer.Flush()
-	return writer.Error()
+	if err := writer.Error(); err != nil {
+		return nil, err
+	}
+	return buffer.Bytes(), nil
+}
+
+// writeAuditExportCSV streams the synchronous CSV response. Headers are written
+// before the body is rendered so the status line cannot change mid-response,
+// preserving the v0.8.0 contract exactly.
+func writeAuditExportCSV(w http.ResponseWriter, items []auditExportItem, generatedAt time.Time) error {
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+auditExportDownloadFileName(generatedAt, auditExportFormatCSV)+`"`)
+	w.WriteHeader(http.StatusOK)
+	payload, err := renderAuditExportCSV(items)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(payload)
+	return err
+}
+
+// auditExportJSONEnvelope is the JSON download body shared by the synchronous
+// endpoint and the background job: items newest first, total, and the normalized
+// bounds (null when absent).
+func auditExportJSONEnvelope(items []auditExportItem, filter auditExportFilter) map[string]any {
+	return map[string]any{
+		"items": items,
+		"total": len(items),
+		"from":  auditExportBoundaryValue(filter.From),
+		"to":    auditExportBoundaryValue(filter.To),
+	}
+}
+
+// renderAuditExportJSON is the file variant of the JSON envelope. json.Marshal
+// sorts map keys, so the file and the HTTP response agree on field order.
+func renderAuditExportJSON(items []auditExportItem, filter auditExportFilter) ([]byte, error) {
+	payload, err := json.Marshal(auditExportJSONEnvelope(items, filter))
+	if err != nil {
+		return nil, err
+	}
+	return append(payload, '\n'), nil
+}
+
+// queryAuditExportItems is the single tenant-scoped audit query. limit <= 0
+// means "no cap" (used by background jobs); the synchronous endpoint passes the
+// validated filter limit. tenant_id is always the session tenant.
+func (a *App) queryAuditExportItems(ctx context.Context, tenantID string, filter auditExportFilter, limit int) ([]auditExportItem, error) {
+	rows, err := a.db.Query(ctx, `
+		SELECT id, actor, action, resource_type, resource_id, metadata_json, created_at
+		FROM admin_events
+		WHERE tenant_id=$1
+		  AND ($2::timestamptz IS NULL OR created_at >= $2)
+		  AND ($3::timestamptz IS NULL OR created_at <= $3)
+		ORDER BY created_at DESC, id DESC
+		LIMIT NULLIF($4, 0)`, tenantID, filter.From, filter.To, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]auditExportItem, 0)
+	for rows.Next() {
+		var item auditExportItem
+		var metadata []byte
+		if err := rows.Scan(&item.ID, &item.Actor, &item.Action, &item.ResourceType, &item.ResourceID, &metadata, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		if len(metadata) == 0 {
+			metadata = []byte("{}")
+		}
+		item.Metadata = json.RawMessage(metadata)
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 // exportAuditEvents handles GET /audit-events/export. The query is bounded by
@@ -174,49 +267,15 @@ func (a *App) exportAuditEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := a.db.Query(r.Context(), `
-		SELECT id, actor, action, resource_type, resource_id, metadata_json, created_at
-		FROM admin_events
-		WHERE tenant_id=$1
-		  AND ($2::timestamptz IS NULL OR created_at >= $2)
-		  AND ($3::timestamptz IS NULL OR created_at <= $3)
-		ORDER BY created_at DESC, id DESC
-		LIMIT $4`, identity.TenantID, filter.From, filter.To, filter.Limit)
+	items, err := a.queryAuditExportItems(r.Context(), identity.TenantID, filter, filter.Limit)
 	if err != nil {
-		a.logError(r, "list audit export events failed", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Audit events could not be exported.")
-		return
-	}
-	defer rows.Close()
-
-	items := make([]auditExportItem, 0)
-	for rows.Next() {
-		var item auditExportItem
-		var metadata []byte
-		if err := rows.Scan(&item.ID, &item.Actor, &item.Action, &item.ResourceType, &item.ResourceID, &metadata, &item.CreatedAt); err != nil {
-			a.logError(r, "scan audit export event failed", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Audit events could not be exported.")
-			return
-		}
-		if len(metadata) == 0 {
-			metadata = []byte("{}")
-		}
-		item.Metadata = json.RawMessage(metadata)
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		a.logError(r, "iterate audit export events failed", err)
+		a.logError(r, "query audit export events failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Audit events could not be exported.")
 		return
 	}
 
 	if filter.Format == auditExportFormatJSON {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"items": items,
-			"total": len(items),
-			"from":  auditExportBoundaryValue(filter.From),
-			"to":    auditExportBoundaryValue(filter.To),
-		})
+		writeJSON(w, http.StatusOK, auditExportJSONEnvelope(items, filter))
 		return
 	}
 	if err := writeAuditExportCSV(w, items, time.Now()); err != nil {

@@ -2,6 +2,39 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.9.0] - 2026-11-30
+
+主题：规模化与集成（出站 Webhook、异步任务与审计导出、可选 Redis 共享限流）。
+
+### 出站 Webhook
+
+- 迁移 `0011_outbound_webhooks.sql`：`webhook_endpoints`（租户最多 10 个，secret 用 AES-GCM 加密存储）与 `webhook_deliveries`（PENDING/DELIVERED/FAILED/DEAD 重试队列）。
+- 新增运营 API（`webhook.read` / `webhook.manage`）：`GET/POST /webhooks`、`PUT/DELETE /webhooks/{id}`、`POST /webhooks/{id}/rotate-secret`、`POST /webhooks/{id}/test`、`GET /webhooks/deliveries`、`POST /webhooks/deliveries/{id}/replay`；secret 仅在创建与轮换时返回一次。
+- 事件 `refund.applied`、`ticket.created`、`ticket.replied` 在业务事务内入队（回滚不产生投递）；投递带 `X-NOVER-Signature: sha256=<HMAC(timestamp+"."+body)>` 与事件/投递/时间戳头。
+- 投递 worker 每 5 秒领取到期任务，2xx 即送达；失败按 30s/2m/10m/1h/6h 退避，第 5 次进入死信，支持控制台重放；`POST /webhooks/{id}/test` 同步测试并回显状态码。
+- 控制台新增「出站 Webhook」页：端点增删改、启停、轮换密钥、测试、最近投递与重放。
+- 新增权限 `webhook.read` / `webhook.manage`：租户 OWNER/ADMIN 与平台所有者拥有，FULFILLMENT/ANALYST 不可见。
+
+### 异步任务与审计导出
+
+- 迁移 `0012_background_jobs.sql`：`PENDING/RUNNING/DONE/FAILED` 任务表，`FOR UPDATE SKIP LOCKED` 领取，失败按 30s/1m/2m 退避（上限 10m）。
+- 新增 `POST /audit-exports`（202，`{format,from?,to?}`）、`GET /audit-exports/{id}`、`GET /audit-exports/{id}/download`（`audit.read`）：后台生成 CSV/JSON 写入 `STORAGE_DIR/tenants/{tenant}/exports/`，24 小时过期，下载名与同步导出一致。
+- 同步 `/audit-events/export` 契约不变（默认 1000/上限 5000）；异步任务不设 5000 行上限。
+- `cmd/api` 启动任务 worker；控制台审计页新增「后台生成大导出」，2 秒轮询并展示失败原因。
+
+### 可选 Redis 共享限流
+
+- 新增 `REDIS_URL`（可选，`redis://[:password@]host:port[/db]`）：配置后兑换、运营登录、MFA、邀请/重置、上传、票据、加入申请的限流计数跨实例共享；未配置与 v0.8.0 行为一致。
+- 内置最小 RESP2 客户端（零三方依赖），连接 2s / 命令 1s 超时；Redis 不可用时回退进程内限流并只记录一次 warning，冷却 30s，业务不失败。
+- `/readyz` 在配置 Redis 时附带 `redis: ok|unavailable`，不影响就绪判定；阈值、错误码与 `Retry-After` 不变。
+
+### 测试与文档
+
+- 新增单测：Webhook URL/签名/payload/退避表、任务 payload/文件名/过期、RESP 客户端与内存/Redis 限流器、配置校验。
+- 新增集成：`TestIntegrationWebhooks`（签名校验、失败重试→DEAD、重放→DELIVERED、跨租户隔离）、`TestIntegrationAuditExportJob`（任务→DONE→下载、跨租户/过期 404、权限）。
+- 全量 `go test ./...`、`go test -tags=integration ./...`、`web`/`console` 构建通过；新增 [docs/audit-2026-11-30-v0.9.0.md](docs/audit-2026-11-30-v0.9.0.md) 与 [docs/v0.9.0-plan.md](docs/v0.9.0-plan.md)。
+- 新增错误码：`invalid_webhook`、`webhook_not_found`、`webhook_limit_reached`、`export_not_found`。
+
 ## [0.8.0] - 2026-11-30
 
 主题：存储与安全加固（上传校验、租户隔离矩阵、审计导出、强制 MFA、令牌轮换）。

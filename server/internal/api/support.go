@@ -455,6 +455,16 @@ func (a *App) createSupportTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "The support request could not be created.")
 		return
 	}
+	if err := a.enqueueWebhookEvent(r.Context(), tx, buyer.TenantID, "ticket.created", map[string]any{
+		"ticket_id": ticketID,
+		"status":    "OPEN",
+		"category":  input.Category,
+		"subject":   input.Subject,
+	}); err != nil {
+		a.logError(r, "enqueue ticket.created webhook failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The support request could not be created.")
+		return
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		a.logError(r, "commit support ticket failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The support request could not be created.")
@@ -569,6 +579,16 @@ func (a *App) replyBuyerSupportTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := insertSupportAudit(r.Context(), tx, buyer.TenantID, "buyer", "TICKET_REPLIED", ticketID, nextStatus, category); err != nil {
 		a.logError(r, "audit buyer support reply failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The reply could not be saved.")
+		return
+	}
+	if err := a.enqueueWebhookEvent(r.Context(), tx, buyer.TenantID, "ticket.replied", map[string]any{
+		"ticket_id":   ticketID,
+		"status":      nextStatus,
+		"category":    category,
+		"author_kind": "buyer",
+	}); err != nil {
+		a.logError(r, "enqueue ticket.replied webhook failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The reply could not be saved.")
 		return
 	}
@@ -715,6 +735,16 @@ func (a *App) replyOperatorSupportTicket(w http.ResponseWriter, r *http.Request)
 	}
 	if err := insertSupportAudit(r.Context(), tx, identity.TenantID, identity.Username, "TICKET_REPLIED", ticketID, nextStatus, category); err != nil {
 		a.logError(r, "audit operator support reply failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The reply could not be saved.")
+		return
+	}
+	if err := a.enqueueWebhookEvent(r.Context(), tx, identity.TenantID, "ticket.replied", map[string]any{
+		"ticket_id":   ticketID,
+		"status":      nextStatus,
+		"category":    category,
+		"author_kind": "operator",
+	}); err != nil {
+		a.logError(r, "enqueue operator ticket.replied webhook failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The reply could not be saved.")
 		return
 	}

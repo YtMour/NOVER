@@ -5,10 +5,15 @@ import { StatusMessage } from '../../components/StatusMessage'
 import { SkeletonRows } from '../../components/Skeleton'
 import { loadAuditEvents } from '../../lib/api'
 import { downloadAuditExport, saveAuditExport, type AuditExportFormat } from '../../lib/apiAuditExport'
+import { createAuditExportJob, downloadAuditExportJob, loadAuditExportJob, type AuditExportJob } from '../../lib/apiAuditJob'
 import { describeError } from '../../lib/errors'
 import type { AuditEvent } from '../../types'
 
 const PAGE_SIZE = 20
+// 后台导出轮询节奏：2 秒一次、最多 60 次（约 2 分钟）。任务本身在服务端
+// 独立执行，前端离开再回来按任务 id 仍可查询。
+const JOB_POLL_INTERVAL_MS = 2000
+const JOB_POLL_LIMIT = 60
 // Values written by the backend admin_events table. The action filter is
 // uppercased server-side; resource types match these snake_case values.
 const RESOURCE_TYPES = ['product', 'product_release', 'product_image', 'asset', 'redeem_code', 'entitlement', 'member', 'operator_user', 'join_application', 'platform_settings']
@@ -20,6 +25,9 @@ export function AuditView({ token }: { token: string }) {
   const [filters, setFilters] = useState({ action: '', resource_type: '' })
   const [exporting, setExporting] = useState<AuditExportFormat | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
+  const [job, setJob] = useState<AuditExportJob | null>(null)
+  const [jobBusy, setJobBusy] = useState(false)
+  const [jobError, setJobError] = useState<string | null>(null)
   const audit = useInfiniteQuery({
     queryKey: ['audit-events', token, filters],
     initialPageParam: 0,
@@ -61,6 +69,39 @@ export function AuditView({ token }: { token: string }) {
     }
   }
 
+  // 后台生成大导出：创建任务后每 2 秒查询一次，最多 60 次；DONE 显示下载，
+  // FAILED 显示 last_error。同步导出保持原样，两者互不影响。
+  async function startBackgroundExport(format: AuditExportFormat) {
+    setJobError(null)
+    setJob(null)
+    setJobBusy(true)
+    try {
+      const created = await createAuditExportJob(token, { format })
+      let current: AuditExportJob = { id: created.id, status: created.status, attempts: 0, last_error: null, result: null }
+      setJob(current)
+      for (let attempt = 0; attempt < JOB_POLL_LIMIT; attempt += 1) {
+        await delay(JOB_POLL_INTERVAL_MS)
+        current = await loadAuditExportJob(token, created.id)
+        setJob(current)
+        if (current.status === 'DONE' || current.status === 'FAILED') return
+      }
+    } catch (error) {
+      setJobError(describeError(error))
+    } finally {
+      setJobBusy(false)
+    }
+  }
+
+  async function downloadBackgroundExport() {
+    if (!job) return
+    setJobError(null)
+    try {
+      saveAuditExport(await downloadAuditExportJob(token, job))
+    } catch (error) {
+      setJobError(describeError(error))
+    }
+  }
+
   return <section className="audit-view">
     <div className="overview-heading"><div><span className="section-kicker">AUDIT TRAIL</span><h2>审计日志</h2></div><span>{audit.isLoading ? '正在读取记录' : total === undefined ? '只读审计视图' : `共 ${total} 条记录`}</span></div>
     <div className="application-policy-banner"><ScrollText size={19} /><div><strong>关键操作只读留痕</strong><span>审计日志按时间倒序记录成员、商品、兑换与账户安全操作。当前视图只读，不能修改或删除历史记录。</span></div></div>
@@ -71,6 +112,18 @@ export function AuditView({ token }: { token: string }) {
         <button className="button button-secondary" type="button" onClick={() => void exportEvents('json')} disabled={exporting !== null}><Download size={15} />{exporting === 'json' ? '正在导出…' : '导出 JSON'}</button>
       </div>
     </div>
+    <div className="audit-export-job-bar">
+      <span>大导出（超过同步上限 5000 条）：由后台生成 CSV/JSON，完成后 24 小时内可下载；生成期间可以离开此页，任务不会中断。</span>
+      <div className="audit-export-actions">
+        <button className="button button-secondary" type="button" onClick={() => void startBackgroundExport('csv')} disabled={jobBusy}><Download size={15} />后台生成 CSV</button>
+        <button className="button button-secondary" type="button" onClick={() => void startBackgroundExport('json')} disabled={jobBusy}><Download size={15} />后台生成 JSON</button>
+        {job?.status === 'DONE' && job.result?.download_url && <button className="button button-secondary" type="button" onClick={() => void downloadBackgroundExport()}><Download size={15} />下载后台导出</button>}
+      </div>
+    </div>
+    {jobBusy && <p className="audit-export-job-status">已提交后台导出，正在等待生成…</p>}
+    {!jobBusy && job && <p className="audit-export-job-status">{describeBackgroundJob(job)}</p>}
+    {jobError && <StatusMessage>{jobError}</StatusMessage>}
+    {job?.status === 'FAILED' && job.last_error && <StatusMessage>{job.last_error}</StatusMessage>}
     {exportError && <StatusMessage>{exportError}</StatusMessage>}
     <form className="audit-filter-bar" onSubmit={applyFilters}>
       <label>操作动作 action<input value={actionInput} onChange={(event) => setActionInput(event.target.value)} maxLength={64} list="audit-actions" placeholder="例如：REFUND" /><datalist id="audit-actions">{KNOWN_ACTIONS.map((action) => <option value={action} key={action} />)}</datalist></label>
@@ -105,6 +158,27 @@ function AuditRow({ item }: { item: AuditEvent }) {
       </> : <span className="audit-muted">—</span>}
     </div>
   </article>
+}
+
+function delay(ms: number) {
+  return new Promise<void>((resolve) => {
+    window.setTimeout(resolve, ms)
+  })
+}
+
+function describeBackgroundJob(job: AuditExportJob) {
+  switch (job.status) {
+    case 'PENDING':
+      return `后台导出已排队（任务 ${job.id}）。`
+    case 'RUNNING':
+      return `后台正在生成导出文件（任务 ${job.id}，第 ${job.attempts} 次尝试）。`
+    case 'DONE':
+      return job.result?.download_url ? `后台导出完成：${job.result.rows} 行，24 小时内可重复下载。` : '后台导出文件已过期，请重新生成。'
+    case 'FAILED':
+      return '后台导出失败，可重新生成或改用同步导出。'
+    default:
+      return ''
+  }
 }
 
 function formatTime(value: string) {

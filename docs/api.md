@@ -39,7 +39,7 @@
 
 ### `GET /readyz`
 
-数据库可用时返回 `{"status":"ready"}`，否则 `503 database_unavailable`。
+数据库可用时返回 `{"status":"ready"}`，否则 `503 database_unavailable`。配置 `REDIS_URL` 时额外返回 `redis: "ok" | "unavailable"`；Redis 不可用不会让就绪检查失败（v0.9.0）。
 
 ### `GET /metrics`
 
@@ -354,7 +354,16 @@ curl -s -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login/mfa \
 | `POST` | `/password` | 登录即可 |
 | `GET` | `/audit-events` | `audit.read` |
 | `GET` | `/audit-events/export` | `audit.read` |
+| `POST` | `/audit-exports` | `audit.read` |
+| `GET` | `/audit-exports/{id}` | `audit.read` |
+| `GET` | `/audit-exports/{id}/download` | `audit.read` |
 | `GET/PUT` | `/security` | `settings.read` / `settings.manage` |
+| `GET/POST` | `/webhooks` | `webhook.read` / `webhook.manage` |
+| `PUT/DELETE` | `/webhooks/{id}` | `webhook.manage` |
+| `POST` | `/webhooks/{id}/rotate-secret` | `webhook.manage` |
+| `POST` | `/webhooks/{id}/test` | `webhook.manage` |
+| `GET` | `/webhooks/deliveries` | `webhook.read` |
+| `POST` | `/webhooks/deliveries/{id}/replay` | `webhook.manage` |
 | `GET` | `/system/status` | `settings.read` |
 
 审核动作：`REVIEW`、`APPROVE`、`REJECT`。重复审核已完成状态返回 `409 application_status_conflict`；审核通过激活独立租户 OWNER。
@@ -420,6 +429,36 @@ PUT /api/v1/cp-7f3c/security        {"require_mfa":true}
 - 开启 `require_mfa` 后，未启用 MFA 的成员登录返回 `403 mfa_enrollment_required`，不创建会话；已启用 MFA 的成员仍走两步挑战。
 - 当前操作者自己未启用 MFA 时开启返回 `409 mfa_required_self`；缺字段返回 `400 invalid_security_settings`。
 - 修改写入租户审计 `TENANT_SECURITY_UPDATED`（`resource_type='tenant'`，metadata 含 `require_mfa`）。
+
+异步审计导出（v0.9.0，超过同步上限时使用）：
+
+```text
+POST /api/v1/cp-7f3c/audit-exports   {"format":"csv","from":"2026-11-01T00:00:00Z","to":"2026-11-30T23:59:59Z"}
+→ 202 {"id":"...","status":"PENDING"}
+GET  /api/v1/cp-7f3c/audit-exports/{id}
+→ {"id","status","attempts","last_error","result":{"rows","size_bytes","format","expires_at","download_url"}|null}
+GET  /api/v1/cp-7f3c/audit-exports/{id}/download
+```
+
+- 状态 `PENDING → RUNNING → DONE | FAILED`；`download_url` 仅在 `DONE` 且未过期（24 小时）时出现。
+- 下载与同步导出的 CSV/JSON 语义一致，文件名 `audit-events-YYYYMMDD.csv|json`；过期、跨租户或不存在统一 `404 export_not_found`。
+- 任务由 API 进程内 worker 执行（`FOR UPDATE SKIP LOCKED`，单条领取，失败按 30s/1m/2m 退避，最多 3 次）。
+- 参数非法 `400 invalid_audit_export`，请求体非法 `400 invalid_json`。
+
+出站 Webhook（v0.9.0）：
+
+```text
+POST /api/v1/cp-7f3c/webhooks
+{"name":"billing","url":"https://hooks.example.com/nover","events":["refund.applied"],"enabled":true,"description":""}
+→ 201 {"webhook":{...},"secret":"<64 hex，仅此一次>"}
+```
+
+- 事件白名单：`refund.applied`、`ticket.created`、`ticket.replied`；地址必须 `https`（`development` 环境允许 `http://localhost` / `127.0.0.1`）；每租户最多 10 个端点。
+- `PUT /webhooks/{id}` 全量更新；`POST /webhooks/{id}/rotate-secret` 轮换并一次性返回新 secret；`POST /webhooks/{id}/test` 同步测试并返回 `{ok,status_code,error?}`。
+- 投递请求头：`X-NOVER-Timestamp`、`X-NOVER-Event`、`X-NOVER-Delivery`、`X-NOVER-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`；body 为 `{id,event,created_at,data}`。
+- 失败重试 30s/2m/10m/1h/6h，第 5 次进入 `DEAD`；`POST /webhooks/deliveries/{id}/replay` 仅接受 `FAILED`/`DEAD`，重放后 `attempts=0`。
+- 错误码：`invalid_webhook`(400，含非法 URL/事件/状态)、`webhook_not_found`(404)、`webhook_limit_reached`(409)。
+- 新增权限 `webhook.read` / `webhook.manage`（租户 OWNER/ADMIN 与平台所有者）。
 
 系统状态（升级/运维观测）：
 
@@ -515,9 +554,9 @@ GET /api/v1/cp-7f3c/system/status
 | 注册申请 | `PENDING` / `REVIEWING` / `APPROVED` / `REJECTED` |
 | 售后工单 | `OPEN` / `PENDING` / `RESOLVED` / `CLOSED`（优先级 `LOW` / `NORMAL` / `HIGH`） |
 
-高频错误码：`operator_auth_required`、`operator_permission_required`、`rate_limited`、`invalid_code_format`、`code_expired`、`code_not_refundable`、`release_in_use`、`asset_immutable`、`delivery_asset_required`、`download_limit_reached`、`invalid_pagination`、`invalid_member`、`member_exists`、`member_not_found`、`member_self_forbidden`、`member_owner_protected`、`invalid_password`、`invalid_current_password`、`session_not_found`、`invalid_audit_filter`、`invalid_invitation`、`invitation_expired`、`invitation_used`、`invalid_mfa_code`、`mfa_challenge_invalid`、`mfa_already_enabled`、`mfa_setup_required`、`mfa_not_enabled`、`invalid_download_filter`、`invalid_webhook_payload`、`invalid_signature`、`webhook_timestamp_invalid`、`refund_webhook_disabled`、`invalid_ticket_input`、`invalid_ticket_status`、`invalid_ticket_priority`、`ticket_not_found`、`ticket_closed`、`invalid_attachment`、`attachment_too_large`、`attachment_type_unsupported`、`attachment_limit_reached`、`invalid_product_filter`、`asset_type_unsupported`、`upload_type_mismatch`、`upload_archive_rejected`、`invalid_audit_export`、`invalid_security_settings`、`mfa_required_self`、`mfa_enrollment_required`。
+高频错误码：`operator_auth_required`、`operator_permission_required`、`rate_limited`、`invalid_code_format`、`code_expired`、`code_not_refundable`、`release_in_use`、`asset_immutable`、`delivery_asset_required`、`download_limit_reached`、`invalid_pagination`、`invalid_member`、`member_exists`、`member_not_found`、`member_self_forbidden`、`member_owner_protected`、`invalid_password`、`invalid_current_password`、`session_not_found`、`invalid_audit_filter`、`invalid_invitation`、`invitation_expired`、`invitation_used`、`invalid_mfa_code`、`mfa_challenge_invalid`、`mfa_already_enabled`、`mfa_setup_required`、`mfa_not_enabled`、`invalid_download_filter`、`invalid_webhook_payload`、`invalid_signature`、`webhook_timestamp_invalid`、`refund_webhook_disabled`、`invalid_ticket_input`、`invalid_ticket_status`、`invalid_ticket_priority`、`ticket_not_found`、`ticket_closed`、`invalid_attachment`、`attachment_too_large`、`attachment_type_unsupported`、`attachment_limit_reached`、`invalid_product_filter`、`asset_type_unsupported`、`upload_type_mismatch`、`upload_archive_rejected`、`invalid_audit_export`、`invalid_security_settings`、`mfa_required_self`、`mfa_enrollment_required`、`invalid_webhook`、`webhook_not_found`、`webhook_limit_reached`、`export_not_found`。
 
-权限点：`product.read`、`product.write`、`product.publish`、`fulfillment.write`、`code.issue`、`code.manage`、`activity.read`、`member.read`、`member.manage`、`audit.read`、`application.read`、`application.review`、`settings.read`、`settings.manage`、`support.read`、`support.manage`。OWNER 与 ADMIN 拥有成员管理与审计日志权限；售后工单对 OWNER / ADMIN / FULFILLMENT 开放回复与状态管理，EDITOR 与 ANALYST 只读。
+权限点：`product.read`、`product.write`、`product.publish`、`fulfillment.write`、`code.issue`、`code.manage`、`activity.read`、`member.read`、`member.manage`、`audit.read`、`application.read`、`application.review`、`settings.read`、`settings.manage`、`support.read`、`support.manage`、`webhook.read`、`webhook.manage`。OWNER 与 ADMIN 拥有成员管理、审计日志与 Webhook 权限；售后工单对 OWNER / ADMIN / FULFILLMENT 开放回复与状态管理，EDITOR 与 ANALYST 只读。
 
 ## 7. 集成建议
 

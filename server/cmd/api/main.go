@@ -50,6 +50,8 @@ func main() {
 	}
 
 	app := api.New(pool, cfg, logger)
+	go app.RunJobWorker(ctx)
+	go app.RunWebhookDispatcher(ctx)
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           app.Handler(),

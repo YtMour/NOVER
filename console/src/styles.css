@@ -5289,3 +5289,66 @@ p {
         flex-wrap: wrap;
     }
 }
+
+/* v0.9.0 asynchronous audit export bar (B line): queued job status + download. */
+.audit-export-job-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: -4px 0 14px;
+    padding: 12px 16px;
+    color: var(--muted);
+    background: var(--white);
+    border: 1px dashed var(--line);
+    border-radius: 6px;
+    font-size: 11px;
+    line-height: 1.6;
+}
+
+.audit-export-job-bar > span {
+    min-width: 0;
+}
+
+.audit-export-job-status {
+    margin: -6px 0 14px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.6;
+}
+
+@media (max-width: 760px) {
+    .audit-export-job-bar {
+        flex-direction: column;
+        align-items: stretch;
+    }
+}
+
+/* v0.9.0 出站 Webhook */
+.webhooks-view .section-heading { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.webhook-secret-banner { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 14px 16px; border: 1px solid rgba(180, 83, 9, 0.35); background: rgba(251, 191, 36, 0.12); border-radius: 12px; margin: 12px 0; }
+.webhook-secret-banner code { display: block; margin-top: 6px; word-break: break-all; font-size: 12px; }
+.webhook-secret-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.webhook-form { border: 1px solid var(--border-subtle, rgba(0,0,0,.12)); border-radius: 12px; padding: 16px; margin: 12px 0 16px; }
+.webhook-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.webhook-form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.webhook-form-grid input { padding: 8px 10px; border: 1px solid var(--border-subtle, rgba(0,0,0,.16)); border-radius: 8px; }
+.webhook-enabled { flex-direction: row !important; align-items: center; gap: 6px !important; }
+.webhook-events { display: flex; flex-wrap: wrap; gap: 14px; border: 0; padding: 12px 0 0; margin: 0; font-size: 13px; }
+.webhook-events legend { font-size: 13px; }
+.webhook-events label { display: flex; align-items: center; gap: 5px; }
+.webhook-form-actions { display: flex; gap: 8px; margin-top: 12px; }
+.webhook-table-wrap { overflow-x: auto; }
+.webhook-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.webhook-table th, .webhook-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border-subtle, rgba(0,0,0,.08)); vertical-align: top; }
+.webhook-table th { font-weight: 600; white-space: nowrap; }
+.webhook-url { max-width: 260px; overflow-wrap: anywhere; }
+.webhook-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.webhook-actions .ghost-button { font-size: 12px; padding: 4px 8px; }
+.webhook-deliveries { margin-top: 18px; }
+.webhook-filter { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.webhook-filter select { padding: 4px 8px; border-radius: 8px; border: 1px solid var(--border-subtle, rgba(0,0,0,.16)); }
+@media (max-width: 760px) {
+  .webhook-form-grid { grid-template-columns: 1fr; }
+  .webhook-secret-banner { flex-direction: column; align-items: flex-start; }
+}

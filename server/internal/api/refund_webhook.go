@@ -272,7 +272,7 @@ func (a *App) applyRefundWebhook(ctx context.Context, payload refundWebhookPaylo
 		if _, err := tx.Exec(ctx, `UPDATE redeem_codes SET status='REFUNDED' WHERE id=$1 AND tenant_id=$2`, code.id, code.tenantID); err != nil {
 			return "", 0, err
 		}
-		if err := markRefundProvenance(ctx, tx, code.id, code.tenantID, refundSourceWebhook, payload.Reason); err != nil {
+		if err := a.markRefundProvenance(ctx, tx, code.id, code.tenantID, refundSourceWebhook, payload.Reason); err != nil {
 			return "", 0, err
 		}
 		if code.entitlementID != "" {

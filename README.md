@@ -82,6 +82,7 @@ ReactBits 是可复制组件参考集合，不是本项目依赖的运行时包�
 - [2026-11-30 v0.6.0 审计](docs/audit-2026-11-30-v0.6.0.md)：售后工单、外部退款 Webhook、下载追踪与更新提示
 - [2026-11-30 v0.7.0 审计](docs/audit-2026-11-30-v0.7.0.md)：工单附件与 SLA、站内通知中心、目录搜索与筛选
 - [2026-11-30 v0.8.0 审计](docs/audit-2026-11-30-v0.8.0.md)：上传内容校验、租户隔离矩阵、审计导出、强制 MFA 与令牌轮换
+- [2026-11-30 v0.9.0 审计](docs/audit-2026-11-30-v0.9.0.md)：出站 Webhook、异步任务与审计导出、可选 Redis 共享限流
 - [CHANGELOG](CHANGELOG.md)：版本变更记录
 
 ## 当前状态
@@ -101,6 +102,8 @@ MVP 已包含 Go API、两个独立 React 前端、PostgreSQL schema 和 Docker 
 2026-11-30 发布 v0.7.0「自助与触达」：工单支持附件（截图/日志，本地私有存储，10 MiB/类型白名单/每单 10 个）与首响/解决 SLA，控制台标出逾期；新增租户站内通知中心，工单创建、买家回复、Webhook 退款与下载失败产生通知，顶栏铃铛显示未读数；公开目录支持服务端搜索、排序与按更新策略筛选。本版本继续使用本地存储，S3/MinIO 仅作为后续可选备用适配。
 
 2026-11-30 发布 v0.8.0「存储与安全加固」：交付文件与工单附件增加扩展名白名单、魔数与 ZIP 结构校验（防伪造扩展名、路径穿越与 ZIP 炸弹），`maintenance` 可清理孤儿附件；新增两租户负向矩阵证明商品/文件/兑换码/工单/附件/通知/下载/退款互不可见；审计日志支持 CSV/JSON 导出；新增租户级强制 MFA 与运营令牌双密钥轮换窗口。S3/MinIO 仍为可选备用，本地存储不引入对象存储依赖。
+
+2026-11-30 发布 v0.9.0「规模化与集成」：租户可配置出站 Webhook（退款与工单事件 HMAC 签名投递、指数退避重试、死信与重放），审计导出超过同步上限时转数据库任务队列后台生成并按任务下载；新增可选 `REDIS_URL`，配置后兑换/登录/上传等限流跨实例共享，Redis 故障自动回退进程内，不阻断业务。对象存储仍未接入，本地卷仍是唯一必需后端。
 
 ## 本地运行
 
@@ -199,7 +202,11 @@ $env:TEST_STORAGE_DIR = "D:\NOVER\tmp\integration-storage"
 | `POST` | `/api/v1/cp-7f3c/sessions/revoke-others` | 撤销除当前设备外的会话 |
 | `GET` | `/api/v1/cp-7f3c/audit-events` | 租户审计日志（筛选 + 分页） |
 | `GET` | `/api/v1/cp-7f3c/audit-events/export` | 审计导出（CSV/JSON，时间范围，最多 5000 条） |
+| `POST` | `/api/v1/cp-7f3c/audit-exports` | 后台生成大导出（任务 + 24 小时可下载） |
+| `GET` | `/api/v1/cp-7f3c/audit-exports/{id}` | 导出任务状态与下载地址 |
 | `GET/PUT` | `/api/v1/cp-7f3c/security` | 租户强制 MFA 策略与当前操作者 MFA 状态 |
+| `GET/POST` | `/api/v1/cp-7f3c/webhooks` | 出站 Webhook 端点（HMAC 签名投递） |
+| `GET` | `/api/v1/cp-7f3c/webhooks/deliveries` | 投递记录与死信（可重放） |
 | `GET` | `/api/v1/cp-7f3c/members` | 查看当前租户成员与角色 |
 | `GET/POST/PATCH` | `/api/v1/cp-7f3c/members[...]` | 查看成员、邀请/创建成员、调整角色/状态 |
 | `POST` | `/api/v1/cp-7f3c/members/invitations[...]` | 创建/查看/撤销一次性成员邀请 |
@@ -240,7 +247,7 @@ $env:TEST_STORAGE_DIR = "D:\NOVER\tmp\integration-storage"
 
 版本发布需要商品为 `ACTIVE`，且该版本至少绑定一个交付文件。权益交付范围为“通用文件 + 起始版本及其后续已发布版本”；基础版本一旦被已签发兑换码引用，服务端返回 `release_in_use` 并阻止撤回。
 
-`OPERATOR_WEB_PATH` 和 `OPERATOR_API_PATH` 可更改默认控制台与运营 API 路径；更改后需要重新构建 `console` 并重启 API。`CONSOLE_URL` 决定用户端“前往独立控制台”的外部链接，`STOREFRONT_URL` 决定控制台内商户公开入口的域名。控制台内的部署设置用于保存目标配置和生成环境变量，不会动态改写运行中的路由。运营业务查询的租户来自已验证服务端会话，不接受前端提交的 `tenant_id`；公开默认目录仍为默认空间，商户目录使用空间 slug，兑换与交付由服务端凭证定位租户。
+`OPERATOR_WEB_PATH` 和 `OPERATOR_API_PATH` 可更改默认控制台与运营 API 路径；更改后需要重新构建 `console` 并重启 API。`CONSOLE_URL` 决定用户端“前往独立控制台”的外部链接，`STOREFRONT_URL` 决定控制台内商户公开入口的域名。`REDIS_URL` 可选：配置后限流计数跨实例共享，未配置或 Redis 故障时自动回退进程内。控制台内的部署设置用于保存目标配置和生成环境变量，不会动态改写运行中的路由。运营业务查询的租户来自已验证服务端会话，不接受前端提交的 `tenant_id`；公开默认目录仍为默认空间，商户目录使用空间 slug，兑换与交付由服务端凭证定位租户。
 
 ## 数据库迁移与维护
 

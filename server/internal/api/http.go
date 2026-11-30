@@ -1,20 +1,25 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/YtMour/NOVER/server/internal/ratelimit"
+	"github.com/YtMour/NOVER/server/internal/redisx"
 	"github.com/go-chi/chi/v5/middleware"
 )
 
@@ -55,7 +60,17 @@ func (a *App) ready(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "database_unavailable", "The service is starting. Please try again shortly.")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+	payload := map[string]string{"status": "ready"}
+	// Redis is optional: report it, but never fail readiness because of it.
+	if a.limit != nil && a.limit.redis != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
+		defer cancel()
+		payload["redis"] = "ok"
+		if err := a.limit.redis.Ping(ctx); err != nil {
+			payload["redis"] = "unavailable"
+		}
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func randomID() (string, error) {
@@ -74,58 +89,97 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimSpace(parts[1])
 }
 
-type rateEntry struct {
-	count  int
-	start  time.Time
-	window time.Duration
-}
-
+// rateLimiter is the API's single rate-limit entry point. It always owns the
+// process-local Memory backend and, when REDIS_URL is configured, prefers the
+// shared Redis counter so several instances agree on one quota.
+//
+// The zero-argument form keeps the v0.8.0 behavior (memory only); the variadic
+// signature exists so call sites that only build the in-memory limiter, such as
+// tests, keep working without a Redis URL.
 type rateLimiter struct {
-	mu          sync.Mutex
-	entries     map[string]rateEntry
-	lastCleanup time.Time
+	memory *ratelimit.Memory
+	redis  *ratelimit.Redis
+
+	// startupErr records a failed boot-time ping so the App layer can log it
+	// once, on the first rate-limited request.
+	startupErr error
+
+	logger    atomic.Pointer[slog.Logger]
+	warnOnce  sync.Once
+	skipUntil atomic.Int64
 }
 
-func newRateLimiter() *rateLimiter {
-	return &rateLimiter{entries: make(map[string]rateEntry)}
+// redisFallbackCooldown is how long a failed Redis call is trusted to stay
+// failed before it is tried again. Without it an outage would add a connect or
+// command timeout to every rate-limited request.
+const redisFallbackCooldown = 30 * time.Second
+
+func newRateLimiter(redisURLs ...string) *rateLimiter {
+	limiter := &rateLimiter{memory: ratelimit.NewMemory()}
+	var raw string
+	if len(redisURLs) > 0 {
+		raw = strings.TrimSpace(redisURLs[0])
+	}
+	if raw == "" {
+		return limiter
+	}
+	cfg, err := redisx.ParseURL(raw)
+	if err != nil {
+		// config.Load already rejects malformed URLs; this guards direct
+		// construction (tests, future callers) instead of panicking.
+		limiter.startupErr = err
+		return limiter
+	}
+	limiter.redis = ratelimit.NewRedis(redisx.New(cfg))
+	ctx, cancel := context.WithTimeout(context.Background(), redisx.DialTimeout)
+	defer cancel()
+	if err := limiter.redis.Ping(ctx); err != nil {
+		// Keep the backend attached so a later Redis start is picked up, but
+		// record the failure for a one-time warning at the App layer.
+		limiter.startupErr = err
+	}
+	return limiter
+}
+
+// setLogger lets the App attach its slog logger so fallback warnings are
+// recorded once, with the configured handler.
+func (l *rateLimiter) setLogger(logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	l.logger.Store(logger)
+	if l.startupErr != nil {
+		l.warnOnce.Do(func() {
+			logger.Warn("shared rate limiter unavailable at startup, using in-memory fallback", "error", l.startupErr)
+		})
+	}
 }
 
 // allow reports whether the request may proceed. When denied, the second
 // return value is how long the caller should wait before retrying so the API
 // can answer with a Retry-After header.
+//
+// A Redis error never fails a request: the counter falls back to the
+// process-local window and the first error is logged once.
 func (l *rateLimiter) allow(key string, limit int, window time.Duration) (bool, time.Duration) {
-	now := time.Now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if now.Sub(l.lastCleanup) >= time.Minute {
-		for entryKey, entry := range l.entries {
-			if now.Sub(entry.start) >= entry.window {
-				delete(l.entries, entryKey)
+	if l.redis != nil && time.Now().UnixNano() >= l.skipUntil.Load() {
+		allowed, retry, err := l.redis.Allow(context.Background(), key, limit, window)
+		if err == nil {
+			return allowed, retry
+		}
+		l.skipUntil.Store(time.Now().Add(redisFallbackCooldown).UnixNano())
+		l.warnOnce.Do(func() {
+			if logger := l.logger.Load(); logger != nil {
+				logger.Warn("shared rate limiter unavailable, falling back to in-memory", "error", err)
 			}
-		}
-		l.lastCleanup = now
+		})
 	}
-	entry, exists := l.entries[key]
-	if !exists || now.Sub(entry.start) >= window {
-		if !exists && len(l.entries) >= 50_000 {
-			return false, window
-		}
-		l.entries[key] = rateEntry{count: 1, start: now, window: window}
-		return true, 0
-	}
-	if entry.count >= limit {
-		retry := window - now.Sub(entry.start)
-		if retry <= 0 {
-			retry = time.Second
-		}
-		return false, retry
-	}
-	entry.count++
-	l.entries[key] = entry
-	return true, 0
+	allowed, retry, _ := l.memory.Allow(context.Background(), key, limit, window)
+	return allowed, retry
 }
 
 func (a *App) allowRequest(r *http.Request, bucket string, limit int, window time.Duration) (bool, time.Duration) {
+	a.limit.setLogger(a.logger)
 	return a.limit.allow(bucket+":"+clientAddress(r.RemoteAddr), limit, window)
 }
 

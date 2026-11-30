@@ -150,10 +150,28 @@ docker compose up -d
 
 ## 8. 限流与容量
 
-- 登录、兑换、上传、票据、加入申请均按客户端 IP 做进程内限流（登录 30 次/分钟、MFA 验证 20 次/分钟、邀请/重置创建 30 次/小时、邀请接受 10 次/小时，兑换 12 次/分钟，上传 30 次/分钟，票据 60 次/分钟，加入申请 5 次/小时），超限返回 `429` 与 `Retry-After`。
-- 进程内计数在重启后清零，多实例之间不共享；高流量或多副本前需接入 Redis 或网关限流。
+- 登录、兑换、上传、票据、加入申请均按客户端 IP 限流（登录 30 次/分钟、MFA 验证 20 次/分钟、邀请/重置创建 30 次/小时、邀请接受 10 次/小时，兑换 12 次/分钟，上传 30 次/分钟，票据 60 次/分钟，加入申请 5 次/小时），超限返回 `429` 与 `Retry-After`。
+- 默认进程内计数（重启清零、多实例不共享）。配置 `REDIS_URL` 后，上述计数改由 Redis `INCR` 共享，多副本同配额；未配置时与 v0.8.0 一致。
+- Redis 为可选依赖：连接超时 2s、命令超时 1s；不可用时自动回退进程内并只记录一次 warning，随后 30 秒内不再尝试；`/readyz` 附带 `redis: ok|unavailable`，但不会因 Redis 故障返回 503。
+- 被拒请求在 Redis 侧已计数（只会更严）；回退窗口内各实例各自计数，最坏情况等于“每实例一份配额”。
 - 上传默认上限 500MB，反向代理需同步放宽请求体与超时。
 - 单实例目标规模：小型团队与数百订单量级；更大规模需评估对象存储、队列与只读副本。
+
+## 8.1 出站 Webhook 运维
+
+- 控制台「出站 Webhook」可配置端点、订阅事件（`refund.applied` / `ticket.created` / `ticket.replied`）、启停、测试、轮换 secret 与重放死信。
+- secret 只在创建/轮换时显示一次；库里是 AES-GCM 密文（与 MFA secret 同源密钥）。丢失必须轮换，不能找回。
+- 投递由 API 进程内的 dispatcher 每 5 秒执行，失败退避 30s/2m/10m/1h/6h，第 5 次进入 `DEAD`；`/webhooks/deliveries` 可按状态筛选并重放。
+- 接收端必须校验 `X-NOVER-Signature`（HMAC-SHA256，签名串 `timestamp.body`）与 `X-NOVER-Timestamp` 时钟偏差；建议按 `X-NOVER-Delivery` 幂等。
+- 多实例部署时各实例都会轮询，`FOR UPDATE SKIP LOCKED` 保证同一投递只被一个实例领取；无需额外开关。
+- 本版本不封禁私网地址（SSRF 未防护），只允许 `https`（开发环境允许 loopback `http`）；生产租户应只配置可信接收端。
+
+## 8.2 后台任务与异步导出
+
+- `cmd/api` 启动时同时拉起任务 worker（2 秒轮询）与 Webhook dispatcher；任务表 `background_jobs` 用 `FOR UPDATE SKIP LOCKED` 原子领取，失败按 30s/1m/2m 退避，3 次后 `FAILED`。
+- 审计页「后台生成大导出」创建 `AUDIT_EXPORT` 任务，文件写入 `STORAGE_DIR/tenants/{tenant}/exports/`，24 小时过期；过期文件目前不会自动删除，需按磁盘占用手工清理（或等后续维护命令扩展）。
+- 任务失败原因在控制台与 `GET /audit-exports/{id}` 的 `last_error` 中可见；重试由 worker 自动进行，不提供手工重试接口。
+- 单实例即可运行；多副本同时运行 worker 时由数据库领取保证不重复执行。
 
 ## 9. 故障排查
 
@@ -171,6 +189,5 @@ docker compose up -d
 
 - 无自动化备份/恢复与租户级导出；
 - 无对象存储/S3 适配与上传病毒扫描；
-- 无共享限流、告警、追踪与租户级指标；
 - 无生产级 RLS 与多租户配额；
 - 下载票据在 5 分钟内可重复使用，额度按签发票据计数。
