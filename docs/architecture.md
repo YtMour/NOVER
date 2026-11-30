@@ -226,6 +226,8 @@ v0.9.1 增加投递租约（迁移 `0013_webhook_delivery_locks.sql`）：`webho
 
 v0.9.2 增加出站目标校验：Webhook 保存/修改/测试/投递时解析主机并拒绝私网、链路本地、CGNAT 与未指定地址（生产环境也拒绝回环与 198.18.0.0/15 fake-ip 段），投递用自定义 `DialContext` 复查解析结果以防 DNS rebinding；每租户最多 3 个并发异步导出任务。
 
+v0.10.0 增加控制台联动数据语义：Webhook 端点改为软删除（迁移 `0014_webhook_soft_delete.sql`，`deleted_at` 保留投递历史，列表/投递/重放排除已删除端点），`GET /ops/health` 单次聚合租户内投递、导出与工单计数；审计列表支持 `resource_id` 精确过滤（迁移 `0015_audit_resource_index.sql` 增加租户内资源部分索引），供控制台 `#view?focus=id` 深链复用。
+
 实际建表时需要加唯一约束：
 
 - `products.id`
@@ -288,7 +290,7 @@ MVP 使用 `private-assets` Docker 卷保存文件，应用数据库只记录对
 - MVP 运营工作台使用 bcrypt 数据库密码换取 8 小时 HMAC 会话；服务端逐请求确认账号、成员关系、租户、角色和撤销状态。公开申请的期望密码同样只保存 bcrypt 哈希，待审成员可以登录但权限集合为空。开发首次启动引导 `admin/admin`，生产版本拒绝默认凭证并需接入正式 MFA。
 - 管理后台与公开兑换 API 使用不同权限中间件。租户角色新增 `member.manage` 与 `audit.read`：仅 OWNER/ADMIN 可以创建成员、调整角色/状态、查看租户审计日志；成员暂停会撤销其会话。
 - 账号安全：支持修改密码（保留当前会话、撤销其他设备）、查看并撤销自己的会话；运营登录限流为 30 次/分钟/IP。
-- 出站 Webhook 使用每端点独立 secret 做 HMAC-SHA256 签名（`X-NOVER-Signature: sha256=<hex HMAC(secret, timestamp + "." + body)>`）；接收端应校验时间戳与签名。v0.9.0 只校验 URL scheme（https，开发环境允许 loopback http），不封禁私网地址，SSRF 防护列入后续。
+- 出站 Webhook 使用每端点独立 secret 做 HMAC-SHA256 签名（`X-NOVER-Signature: sha256=<hex HMAC(secret, timestamp + "." + body)>`）；接收端应校验时间戳与签名。v0.9.2 起保存、修改、测试与投递都会校验解析地址并拒绝私网/回环（生产）/链路本地/CGNAT，投递层 `DialContext` 复查防 DNS rebinding。
 - 退款有两条入口：运营手工退款，以及外部平台签名 Webhook。两者都把兑换码标记 `REFUNDED` 并把关联权益 `REVOKED`，同时记录 `refund_source`（`MANUAL` / `WEBHOOK`）、原因与时间；Webhook 使用 `REFUND_WEBHOOK_SECRET` 做 HMAC-SHA256 验签（含 300 秒时间窗），以 `event_id` 作为幂等键，未配置密钥时端点返回 `404 refund_webhook_disabled`。
 - 兑换码只保存 HMAC/哈希；密钥从环境变量或密钥管理系统注入。
 - MVP 记录商品创建、文件上传、兑换码签发、凭证状态变更、退款、售后工单与下载事件；业务审计事件已绑定当前租户，并提供租户审计日志查询；Webhook 退款额外记录 `REFUND_WEBHOOK_APPLIED` 台账。

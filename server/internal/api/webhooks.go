@@ -327,7 +327,7 @@ func (a *App) enqueueWebhookEvent(ctx context.Context, tx pgx.Tx, tenantID, even
 
 func (a *App) listWebhooks(w http.ResponseWriter, r *http.Request) {
 	identity, _ := operatorIdentityFromContext(r.Context())
-	rows, err := a.db.Query(r.Context(), `SELECT id, name, url, events, enabled, description, last_delivery_at, COALESCE(last_status,''), failure_count, created_at, updated_at FROM webhook_endpoints WHERE tenant_id=$1 ORDER BY created_at DESC`, identity.TenantID)
+	rows, err := a.db.Query(r.Context(), `SELECT id, name, url, events, enabled, description, last_delivery_at, COALESCE(last_status,''), failure_count, created_at, updated_at FROM webhook_endpoints WHERE tenant_id=$1 AND deleted_at IS NULL ORDER BY created_at DESC`, identity.TenantID)
 	if err != nil {
 		a.logError(r, "list webhook endpoints failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Webhook endpoints could not be loaded.")
@@ -405,7 +405,7 @@ func (a *App) createWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var count int
-	if err := tx.QueryRow(r.Context(), `SELECT COUNT(*) FROM webhook_endpoints WHERE tenant_id=$1`, identity.TenantID).Scan(&count); err != nil {
+	if err := tx.QueryRow(r.Context(), `SELECT COUNT(*) FROM webhook_endpoints WHERE tenant_id=$1 AND deleted_at IS NULL`, identity.TenantID).Scan(&count); err != nil {
 		a.logError(r, "count webhook endpoints failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be created.")
 		return
@@ -451,7 +451,7 @@ func (a *App) updateWebhook(w http.ResponseWriter, r *http.Request) {
 		enabled = *input.Enabled
 	}
 	var item webhookEndpoint
-	err := a.db.QueryRow(r.Context(), `UPDATE webhook_endpoints SET name=$3, url=$4, events=$5, enabled=$6, description=$7, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 RETURNING id, name, url, events, enabled, description, last_delivery_at, COALESCE(last_status,''), failure_count, created_at, updated_at`, chi.URLParam(r, "webhookID"), identity.TenantID, input.Name, input.URL, input.Events, enabled, input.Description).Scan(&item.ID, &item.Name, &item.URL, &item.Events, &item.Enabled, &item.Description, &item.LastDeliveryAt, &item.LastStatus, &item.FailureCount, &item.CreatedAt, &item.UpdatedAt)
+	err := a.db.QueryRow(r.Context(), `UPDATE webhook_endpoints SET name=$3, url=$4, events=$5, enabled=$6, description=$7, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL RETURNING id, name, url, events, enabled, description, last_delivery_at, COALESCE(last_status,''), failure_count, created_at, updated_at`, chi.URLParam(r, "webhookID"), identity.TenantID, input.Name, input.URL, input.Events, enabled, input.Description).Scan(&item.ID, &item.Name, &item.URL, &item.Events, &item.Enabled, &item.Description, &item.LastDeliveryAt, &item.LastStatus, &item.FailureCount, &item.CreatedAt, &item.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "webhook_not_found", "Webhook endpoint was not found.")
 		return
@@ -472,7 +472,10 @@ func (a *App) updateWebhook(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 	identity, _ := operatorIdentityFromContext(r.Context())
-	tag, err := a.db.Exec(r.Context(), `DELETE FROM webhook_endpoints WHERE id=$1 AND tenant_id=$2`, chi.URLParam(r, "webhookID"), identity.TenantID)
+	endpointID := chi.URLParam(r, "webhookID")
+	// Soft delete: keep deliveries (and their audit trail) while hiding the
+	// endpoint and cancelling anything still queued.
+	tag, err := a.db.Exec(r.Context(), `UPDATE webhook_endpoints SET deleted_at=NOW(), enabled=false, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL`, endpointID, identity.TenantID)
 	if err != nil {
 		a.logError(r, "delete webhook endpoint failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The webhook endpoint could not be deleted.")
@@ -482,7 +485,8 @@ func (a *App) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "webhook_not_found", "Webhook endpoint was not found.")
 		return
 	}
-	a.recordOperatorAuditTyped(r, identity.TenantID, "WEBHOOK_DELETED", "webhook", chi.URLParam(r, "webhookID"), identity.Username)
+	_, _ = a.db.Exec(r.Context(), `UPDATE webhook_deliveries SET status='FAILED', last_error='endpoint deleted', next_attempt_at=NOW(), locked_at=NULL, locked_by=NULL, updated_at=NOW() WHERE endpoint_id=$1 AND tenant_id=$2 AND status='PENDING'`, endpointID, identity.TenantID)
+	a.recordOperatorAuditTyped(r, identity.TenantID, "WEBHOOK_DELETED", "webhook", endpointID, identity.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "DELETED"})
 }
 
@@ -500,7 +504,7 @@ func (a *App) rotateWebhookSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "The secret could not be rotated.")
 		return
 	}
-	tag, err := a.db.Exec(r.Context(), `UPDATE webhook_endpoints SET secret_cipher=$3, updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, chi.URLParam(r, "webhookID"), identity.TenantID, cipher)
+	tag, err := a.db.Exec(r.Context(), `UPDATE webhook_endpoints SET secret_cipher=$3, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL`, chi.URLParam(r, "webhookID"), identity.TenantID, cipher)
 	if err != nil {
 		a.logError(r, "rotate webhook secret failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The secret could not be rotated.")
@@ -520,7 +524,7 @@ func (a *App) rotateWebhookSecret(w http.ResponseWriter, r *http.Request) {
 func (a *App) testWebhook(w http.ResponseWriter, r *http.Request) {
 	identity, _ := operatorIdentityFromContext(r.Context())
 	var endpointID, rawURL, cipher string
-	err := a.db.QueryRow(r.Context(), `SELECT id, url, secret_cipher FROM webhook_endpoints WHERE id=$1 AND tenant_id=$2`, chi.URLParam(r, "webhookID"), identity.TenantID).Scan(&endpointID, &rawURL, &cipher)
+	err := a.db.QueryRow(r.Context(), `SELECT id, url, secret_cipher FROM webhook_endpoints WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL`, chi.URLParam(r, "webhookID"), identity.TenantID).Scan(&endpointID, &rawURL, &cipher)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "webhook_not_found", "Webhook endpoint was not found.")
 		return
@@ -616,7 +620,23 @@ func (a *App) listWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) replayWebhookDelivery(w http.ResponseWriter, r *http.Request) {
 	identity, _ := operatorIdentityFromContext(r.Context())
-	tag, err := a.db.Exec(r.Context(), `UPDATE webhook_deliveries SET status='PENDING', attempts=0, next_attempt_at=NOW(), last_error='', locked_at=NULL, locked_by=NULL, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND status IN ('FAILED','DEAD')`, chi.URLParam(r, "deliveryID"), identity.TenantID)
+	deliveryID := chi.URLParam(r, "deliveryID")
+	var active bool
+	err := a.db.QueryRow(r.Context(), `SELECT e.enabled AND e.deleted_at IS NULL FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id=d.endpoint_id AND e.tenant_id=d.tenant_id WHERE d.id=$1 AND d.tenant_id=$2`, deliveryID, identity.TenantID).Scan(&active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "webhook_not_found", "A delivery with that id was not found.")
+		return
+	}
+	if err != nil {
+		a.logError(r, "load delivery endpoint failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The delivery could not be replayed.")
+		return
+	}
+	if !active {
+		writeError(w, http.StatusConflict, "webhook_disabled", "Enable the endpoint before replaying its deliveries.")
+		return
+	}
+	tag, err := a.db.Exec(r.Context(), `UPDATE webhook_deliveries SET status='PENDING', attempts=0, next_attempt_at=NOW(), last_error='', locked_at=NULL, locked_by=NULL, updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND status IN ('FAILED','DEAD')`, deliveryID, identity.TenantID)
 	if err != nil {
 		a.logError(r, "replay webhook delivery failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "The delivery could not be replayed.")
@@ -626,7 +646,7 @@ func (a *App) replayWebhookDelivery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "webhook_not_found", "A failed or dead delivery with that id was not found.")
 		return
 	}
-	a.recordOperatorAuditTyped(r, identity.TenantID, "WEBHOOK_DELIVERY_REPLAYED", "webhook_delivery", chi.URLParam(r, "deliveryID"), identity.Username)
+	a.recordOperatorAuditTyped(r, identity.TenantID, "WEBHOOK_DELIVERY_REPLAYED", "webhook_delivery", deliveryID, identity.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "PENDING"})
 }
 
@@ -694,7 +714,7 @@ func (a *App) processWebhookBatch(ctx context.Context, limit int) (int, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT d.id, d.tenant_id, d.endpoint_id, d.event, d.payload, d.attempts, e.url, e.secret_cipher
 		FROM webhook_deliveries d
-		JOIN webhook_endpoints e ON e.id=d.endpoint_id AND e.tenant_id=d.tenant_id
+		JOIN webhook_endpoints e ON e.id=d.endpoint_id AND e.tenant_id=d.tenant_id AND e.deleted_at IS NULL
 		WHERE d.status='PENDING'
 		  AND d.next_attempt_at<=NOW()
 		  AND e.enabled

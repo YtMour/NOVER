@@ -29,7 +29,7 @@ const emptyDraft: WebhookDraft = {
   description: '',
 }
 
-export function WebhooksView({ token, canManage }: { token: string; canManage: boolean }) {
+export function WebhooksView({ token, canManage, initialEndpointId = '' }: { token: string; canManage: boolean; initialEndpointId?: string }) {
   const toast = useToast()
   const [endpoints, setEndpoints] = useState<WebhookEndpoint[]>([])
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([])
@@ -40,7 +40,7 @@ export function WebhooksView({ token, canManage }: { token: string; canManage: b
   const [busy, setBusy] = useState('')
   const [revealedSecret, setRevealedSecret] = useState('')
   const [deliveryFilter, setDeliveryFilter] = useState('')
-  const [endpointFilter, setEndpointFilter] = useState('')
+  const [endpointFilter, setEndpointFilter] = useState(initialEndpointId)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -58,6 +58,10 @@ export function WebhooksView({ token, canManage }: { token: string; canManage: b
       setLoading(false)
     }
   }, [token, deliveryFilter, endpointFilter])
+
+  useEffect(() => {
+    if (initialEndpointId) setEndpointFilter(initialEndpointId)
+  }, [initialEndpointId])
 
   useEffect(() => {
     void refresh()
@@ -153,11 +157,11 @@ export function WebhooksView({ token, canManage }: { token: string; canManage: b
 
   async function remove(endpoint: WebhookEndpoint) {
     if (!canManage) return
-    if (!window.confirm(`删除「${endpoint.name}」？其投递记录会一并删除。`)) return
+    if (!window.confirm(`删除「${endpoint.name}」？端点会立即失效，排队投递会被取消；历史投递记录会保留。`)) return
     setBusy(endpoint.id)
     try {
       await deleteWebhookEndpoint(token, endpoint.id)
-      toast.push('success', 'Webhook 已删除')
+      toast.push('success', 'Webhook 已删除，历史投递保留')
       await refresh()
     } catch (failure) {
       setError(describeError(failure))

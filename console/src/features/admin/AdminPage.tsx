@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState, type ClipboardEvent, type FormEvent } fro
 import { AlertTriangle, Archive, Ban, BarChart3, Building2, Check, Clock3, Copy, Database, Download, Eye, FileUp, GitBranch, HandCoins, HardDrive, ImagePlus, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, PackagePlus, Pause, Plus, RefreshCw, RotateCcw, Save, ScrollText, Send, ServerCog, Settings2, ShieldCheck, TicketCheck, Trash2, UserCheck, UserCog, UsersRound, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, createProduct, createProductRelease, deleteDraftAsset, deleteProductImage, issueCodes, loadActivity, loadJoinApplications, loadOperatorSession, loadPlatformSettings, loadProductAssets, loadProductImageBlob, loadProductImages, loadProductReleases, loadProducts, loadSystemStatus, operatorLogin, operatorLoginMfa, reviewJoinApplication, revokeOperatorSession, savePlatformSettings, updateCodeAction, updateProduct, updateProductReleaseStatus, updateProductStatus, uploadAsset, uploadProductImage } from '../../lib/api'
+import { CommandPalette } from '../../components/CommandPalette'
+import { OpsHealthStrip } from '../../components/OpsHealthStrip'
 import { StatusMessage } from '../../components/StatusMessage'
 import { SkeletonLines } from '../../components/Skeleton'
 import { useToast } from '../../components/Toast'
@@ -36,9 +38,16 @@ const ADMIN_VIEW_TITLES: Record<AdminView, string> = {
 
 const BASE_DOCUMENT_TITLE = '知屿 NOVER · 运营控制台'
 
-function readViewFromHash(): AdminView {
-  const raw = window.location.hash.replace(/^#\/?/, '').toLowerCase()
-  return (ADMIN_VIEWS as readonly string[]).includes(raw) ? raw as AdminView : 'overview'
+function readHashRoute(): { view: AdminView; focus: string } {
+  const raw = window.location.hash.replace(/^#\/?/, '')
+  const [name, query = ''] = raw.split('?')
+  const lowered = name.toLowerCase()
+  const view = (ADMIN_VIEWS as readonly string[]).includes(lowered) ? lowered as AdminView : 'overview'
+  return { view, focus: new URLSearchParams(query).get('focus') ?? '' }
+}
+
+function routeHash(view: AdminView, focus: string) {
+  return `#${view}${focus ? `?focus=${encodeURIComponent(focus)}` : ''}`
 }
 
 export function AdminPage() {
@@ -53,7 +62,8 @@ export function AdminPage() {
   const [selectedId, setSelectedId] = useState('')
   const [creatingDraft, setCreatingDraft] = useState(false)
   const [createdCodes, setCreatedCodes] = useState<string[]>([])
-  const [view, setView] = useState<AdminView>(readViewFromHash)
+  const [view, setView] = useState<AdminView>(() => readHashRoute().view)
+  const [focusId, setFocusId] = useState(() => readHashRoute().focus)
   const queryClient = useQueryClient()
   const session = useQuery({ queryKey: ['operator-session', adminToken], queryFn: () => loadOperatorSession(adminToken), enabled: adminToken.length > 0, retry: false })
   const hasPermission = (permission: string) => session.data?.permissions.includes(permission) ?? false
@@ -65,15 +75,25 @@ export function AdminPage() {
   }, [products.data, selectedId, creatingDraft])
 
   useEffect(() => {
-    // Keep the active console view in the URL hash so browser back/forward and
-    // direct links work; unknown hashes fall back to the overview and get
-    // normalized through replaceState instead of pushing history entries.
-    const syncFromHash = () => setView(readViewFromHash())
-    const current = readViewFromHash()
-    if (window.location.hash !== `#${current}`) window.history.replaceState(null, '', `#${current}`)
+    // Keep the active console view (and optional focus entity) in the URL hash so
+    // browser back/forward, notifications and command-palette deep links work.
+    const syncFromHash = () => {
+      const route = readHashRoute()
+      setView(route.view)
+      setFocusId(route.focus)
+    }
+    const current = readHashRoute()
+    const target = routeHash(current.view, current.focus)
+    if (window.location.hash !== target) window.history.replaceState(null, '', target)
     window.addEventListener('hashchange', syncFromHash)
     return () => window.removeEventListener('hashchange', syncFromHash)
   }, [])
+
+  useEffect(() => {
+    if (view === 'products' && focusId && products.data?.items.some((item) => item.id === focusId)) {
+      setSelectedId(focusId)
+    }
+  }, [view, focusId, products.data])
 
   useEffect(() => {
     document.title = `${ADMIN_VIEW_TITLES[view]} · ${BASE_DOCUMENT_TITLE}`
@@ -81,9 +101,11 @@ export function AdminPage() {
 
   useEffect(() => () => { document.title = BASE_DOCUMENT_TITLE }, [])
 
-  function navigateView(next: AdminView) {
+  function navigateView(next: AdminView, focus = '') {
     setView(next)
-    if (window.location.hash !== `#${next}`) window.location.hash = next
+    setFocusId(focus)
+    const target = routeHash(next, focus)
+    if (window.location.hash !== target) window.location.hash = target
   }
 
   const selectedProduct = products.data?.items.find((item) => item.id === selectedId)
@@ -173,6 +195,11 @@ export function AdminPage() {
     setSelectedId(productId)
     setCreatingDraft(false)
     setCreatedCodes([])
+    // 深链焦点只在首次定位时生效；用户手动切换商品后清掉，避免保存后刷新又跳回。
+    if (focusId) {
+      setFocusId('')
+      if (view === 'products') window.history.replaceState(null, '', routeHash('products', ''))
+    }
   }
 
   function startDraft() {
@@ -264,8 +291,10 @@ export function AdminPage() {
           <div className="eyebrow"><span className="eyebrow-line" /> OPERATOR CONSOLE</div>
           <h1 className="page-title">运营工作台</h1>
         </div>
-        <div className="operator-session"><div><span>{session.data?.username} · 当前空间</span><strong>{session.data?.tenant_name} · {roleLabel(session.data?.role)}</strong></div><NotificationBell token={adminToken} onNavigate={navigateView} /><button className="icon-button" title="退出运营账号" aria-label="退出运营账号" onClick={() => void disconnect()}><LockKeyhole size={18} aria-hidden="true" /></button></div>
+        <div className="operator-session"><div><span>{session.data?.username} · 当前空间</span><strong>{session.data?.tenant_name} · {roleLabel(session.data?.role)}</strong></div><CommandPalette token={adminToken} can={hasPermission} onNavigate={(next, focus) => navigateView(next as AdminView, focus)} /><NotificationBell token={adminToken} onNavigate={navigateView} /><button className="icon-button" title="退出运营账号" aria-label="退出运营账号" onClick={() => void disconnect()}><LockKeyhole size={18} aria-hidden="true" /></button></div>
       </div>
+
+      <OpsHealthStrip token={adminToken} can={hasPermission} onNavigate={(next) => navigateView(next as AdminView)} />
 
       <nav className="admin-view-tabs" aria-label="运营功能">
         <span className="admin-nav-label">运营</span>
@@ -357,12 +386,12 @@ export function AdminPage() {
       </section></div>}
       {view === 'applications' && <ApplicationsView token={adminToken} canReview={hasPermission('application.review')} />}
       {view === 'downloads' && (hasPermission('activity.read') ? <DownloadTraceView token={adminToken} /> : <PermissionNotice title="下载追踪" description="当前角色没有活动读取权限（activity.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
-      {view === 'support' && (hasPermission('support.read') ? <SupportView token={adminToken} canManage={hasPermission('support.manage')} /> : <PermissionNotice title="售后工单" description="当前角色没有工单读取权限（support.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
+      {view === 'support' && (hasPermission('support.read') ? <SupportView token={adminToken} canManage={hasPermission('support.manage')} initialTicketId={focusId} /> : <PermissionNotice title="售后工单" description="当前角色没有工单读取权限（support.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
       {view === 'members' && (hasPermission('member.read') ? <MembersAdminView token={adminToken} session={session.data!} canManage={hasPermission('member.manage')} /> : <PermissionNotice title="成员与权限" description="当前角色没有成员读取权限（member.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
       {view === 'settings' && <PlatformSettingsView token={adminToken} canManage={hasPermission('settings.manage')} />}
-      {view === 'webhooks' && (hasPermission('webhook.read') ? <WebhooksView token={adminToken} canManage={hasPermission('webhook.manage')} /> : <PermissionNotice title="出站 Webhook" description="当前角色没有 Webhook 权限（webhook.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
+      {view === 'webhooks' && (hasPermission('webhook.read') ? <WebhooksView token={adminToken} canManage={hasPermission('webhook.manage')} initialEndpointId={focusId} /> : <PermissionNotice title="出站 Webhook" description="当前角色没有 Webhook 权限（webhook.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
       {view === 'account' && <AccountView token={adminToken} />}
-      {view === 'audit' && (hasPermission('audit.read') ? <AuditView token={adminToken} /> : <PermissionNotice title="审计日志" description="当前角色没有审计日志权限（audit.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
+      {view === 'audit' && (hasPermission('audit.read') ? <AuditView token={adminToken} initialResourceId={focusId} /> : <PermissionNotice title="审计日志" description="当前角色没有审计日志权限（audit.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
     </section>
   )
 }

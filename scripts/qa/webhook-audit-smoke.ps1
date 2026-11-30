@@ -31,6 +31,10 @@ $result = [ordered]@{
   job_rows        = 0
   download_bytes  = 0
   download_ok     = $false
+  job_listed      = $false
+  health_ok       = $false
+  soft_deleted    = $false
+  audit_kept      = $false
   deleted         = $false
   pass            = $false
 }
@@ -46,6 +50,10 @@ try {
 
   $session = Invoke-RestMethod -Method Get -Uri "$base/api/v1/$operatorPath/session" -Headers $headers
   $result.webhook_read = @($session.permissions) -contains 'webhook.read'
+
+  $opsHealth = Invoke-RestMethod -Method Get -Uri "$base/api/v1/$operatorPath/ops/health" -Headers $headers
+  $healthNames = @($opsHealth.PSObject.Properties.Name)
+  $result.health_ok = ($healthNames -contains 'dead_webhooks') -and ($healthNames -contains 'failed_exports') -and ($healthNames -contains 'overdue_tickets')
   $result.webhook_manage = @($session.permissions) -contains 'webhook.manage'
 
   $created = Invoke-RestMethod -Method Post -Uri "$base/api/v1/$operatorPath/webhooks" -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes((@{
@@ -89,13 +97,20 @@ try {
   $listed = @($exportList.items) | Where-Object { $_.id -eq $job.id }
   $result.job_listed = [bool]$listed -and [bool]$listed.created_at
 
+  $deletedId = $webhookId
   Invoke-RestMethod -Method Delete -Uri "$base/api/v1/$operatorPath/webhooks/$webhookId" -Headers $headers | Out-Null
   $webhookId = $null
   $result.deleted = $true
 
+  $endpointsAfter = Invoke-RestMethod -Method Get -Uri "$base/api/v1/$operatorPath/webhooks" -Headers $headers
+  $result.soft_deleted = -not (@($endpointsAfter.items) | Where-Object { $_.id -eq $deletedId })
+  $auditAfter = Invoke-RestMethod -Method Get -Uri "$base/api/v1/$operatorPath/audit-events?resource_type=webhook&resource_id=$deletedId" -Headers $headers
+  $result.audit_kept = @($auditAfter.items).Count -gt 0
+
   $result.pass = $result.health -eq 'ready' -and $result.webhook_read -and $result.webhook_manage -and
     $result.created -and ($result.secret_len -eq 64) -and (-not $result.list_leaks) -and
-    $result.job_created -and ($result.job_status -eq 'DONE') -and ($result.job_rows -gt 0) -and $result.download_ok -and $result.job_listed -and $result.deleted
+    $result.health_ok -and $result.job_created -and ($result.job_status -eq 'DONE') -and ($result.job_rows -gt 0) -and
+    $result.download_ok -and $result.job_listed -and $result.soft_deleted -and $result.audit_kept -and $result.deleted
 } catch {
   $result.error = $_.Exception.Message
   throw

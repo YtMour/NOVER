@@ -118,6 +118,14 @@ const jobSchema = z.object({
 
 const jobListSchema = z.object({ items: z.array(jobSchema), limit: z.number() })
 
+/** 取消排队中的导出任务；RUNNING/已结束的任务返回 409 export_not_cancellable。 */
+export function cancelAuditExportJob(token: string, jobId: string): Promise<{ status: string; cancelled: boolean }> {
+  return request<{ status: string; cancelled: boolean }>(`/api/v1/${OPERATOR_API_PATH}/audit-exports/${encodeURIComponent(jobId)}`, {
+    method: 'DELETE',
+    headers: withBearer(token),
+  })
+}
+
 /** 读取当前租户最近的异步导出任务，刷新页面后仍可继续下载。 */
 export function listAuditExportJobs(token: string, limit = 10): Promise<AuditExportJobList> {
   return request<AuditExportJobList>(`/api/v1/${OPERATOR_API_PATH}/audit-exports?limit=${limit}`, {

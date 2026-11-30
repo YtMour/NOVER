@@ -267,6 +267,7 @@ export type AuditEventQuery = {
   offset?: number
   action?: string
   resource_type?: string
+  resource_id?: string
 }
 
 // 公开构建元数据（GET /api/v1/meta）。

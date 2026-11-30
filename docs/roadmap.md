@@ -149,6 +149,13 @@
 - 密钥轮换：`OPERATOR_TOKEN_KEY_PREVIOUS` 双密钥验签窗口；本地存储继续为唯一必需后端，S3/MinIO 仍为可选备用，不引入依赖。
 - 明确不做：S3/MinIO 接入、异步扫描服务、RLS 全面改造、Passkey、SBOM、K8s 部署。
 
+### v0.10.0 控制台联动（已发布）
+
+- 全局命令面板（⌘/Ctrl+K）搜索商品、工单、Webhook 与页面；hash 深链 `#view?focus=id` 定位商品/工单/端点，刷新保留。
+- `GET /ops/health` 单次聚合投递/导出/工单计数，顶部健康条一键跳转；审计支持 `resource_id` 过滤。
+- `DELETE /audit-exports/{id}` 取消排队导出；Webhook 端点软删除（迁移 `0014`）保留投递历史，删除后重放返回 `409 webhook_disabled`。
+- 详见 [audit-2026-12-01-v0.10.0.md](audit-2026-12-01-v0.10.0.md)。
+
 ### v0.9.2 安全与联动（已发布）
 
 - 关闭 Webhook SSRF 缺口：保存/测试/投递三级地址校验 + 自定义 DialContext 防 DNS rebinding；开发环境保留回环。

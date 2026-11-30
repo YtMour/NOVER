@@ -441,6 +441,37 @@ func (a *App) listAuditExportJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "limit": limit})
 }
 
+// cancelAuditExportJob handles DELETE /audit-exports/{id}. Only a PENDING job
+// can be cancelled; RUNNING/terminal jobs return 409 so the operator does not
+// think a running export was stopped.
+func (a *App) cancelAuditExportJob(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	jobID := chi.URLParam(r, "jobID")
+	tag, err := a.db.Exec(r.Context(), `UPDATE background_jobs SET status='FAILED', last_error='cancelled by operator', updated_at=NOW() WHERE id=$1 AND tenant_id=$2 AND kind='AUDIT_EXPORT' AND status='PENDING'`, jobID, identity.TenantID)
+	if err != nil {
+		a.logError(r, "cancel audit export job failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be cancelled.")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		var status string
+		err := a.db.QueryRow(r.Context(), `SELECT status FROM background_jobs WHERE id=$1 AND tenant_id=$2 AND kind='AUDIT_EXPORT'`, jobID, identity.TenantID).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "export_not_found", "Export job was not found.")
+			return
+		}
+		if err != nil {
+			a.logError(r, "load audit export job for cancel failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The export job could not be cancelled.")
+			return
+		}
+		writeError(w, http.StatusConflict, "export_not_cancellable", "Only a pending export job can be cancelled.")
+		return
+	}
+	a.recordOperatorAuditTyped(r, identity.TenantID, "AUDIT_EXPORT_CANCELLED", "audit_export", jobID, identity.Username)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "FAILED", "cancelled": true})
+}
+
 // auditExportJobView builds the public status body. download_url is only present
 // for a DONE job whose file has not expired.
 func (a *App) auditExportJobView(record backgroundJobRecord, now time.Time) auditExportJobView {
@@ -481,5 +512,6 @@ func (a *App) mountOperatorAuditJobRoutes(r chi.Router) {
 	r.With(a.requirePermission(permissionAuditRead)).Get("/audit-exports", a.listAuditExportJobs)
 	r.With(a.requirePermission(permissionAuditRead)).Post("/audit-exports", a.createAuditExportJob)
 	r.With(a.requirePermission(permissionAuditRead)).Get("/audit-exports/{jobID}", a.getAuditExportJob)
+	r.With(a.requirePermission(permissionAuditRead)).Delete("/audit-exports/{jobID}", a.cancelAuditExportJob)
 	r.With(a.requirePermission(permissionAuditRead)).Get("/audit-exports/{jobID}/download", a.downloadAuditExportJob)
 }

@@ -2,6 +2,31 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.10.0] - 2026-12-01
+
+主题：控制台「找得到、连得上、看得懂」——全局命令面板、跨模块深链、运营健康聚合与更安全的删除/取消语义。
+
+### 控制台体验
+
+- **全局命令面板（⌘/Ctrl+K）**：任意页面可搜索商品、售后工单、Webhook 端点与页面，↑↓/Enter/Esc 全键盘操作，带 `role=dialog`、`aria-activedescendant` 与移动端降级。
+- **跨模块深链**：控制台 hash 路由扩展为 `#<view>?focus=<id>`；商品、工单、Webhook 端点结果直接定位到对应详情/过滤视图，刷新和浏览器前进后退保留焦点。
+- **运营健康条**：顶部汇总失败/死信投递、失败导出、逾期工单与未首次响应工单，一键跳转到对应已过滤页面；状态正常时显示绿色提示。
+- **导出历史取消**：`PENDING` 任务可在审计页直接取消，失败原因显示 `cancelled by operator`。
+- **Webhook 软删除文案**：删除确认说明端点立即失效、排队投递取消、历史投递保留。
+- **审计筛选**：新增 `resource_id` 输入（深链自动填入），配合 `resource_type` 精确定位单个资源。
+
+### API 与数据
+
+- 新增 `GET /ops/health`（`activity.read`）：单次聚合当前租户的投递/导出/工单计数，全部由服务端会话租户决定。
+- 新增 `DELETE /audit-exports/{id}`（`audit.read`）：仅取消 `PENDING`；`RUNNING`/已结束返回 `409 export_not_cancellable`，不存在 `404 export_not_found`。
+- 审计列表新增 `resource_id` 精确过滤（最长 128，超长 `400 invalid_audit_filter`），迁移 `0015_audit_resource_index.sql` 增加租户内资源索引。
+- 迁移 `0014_webhook_soft_delete.sql`：`webhook_endpoints.deleted_at` + 活跃端点索引。删除端点改为软删除（保留投递历史），列表/投递/重放均排除已删除端点；向已删除端点重放返回 `409 webhook_disabled`。
+
+### 测试与验证
+
+- 新增集成回归：健康聚合计数、导出取消状态机与 404/409、Webhook 软删除后历史保留与重放拒绝、`resource_id` 审计过滤与超长校验。
+- QA `webhook-audit-smoke.ps1` 增加 `/ops/health` 字段断言、软删除后列表隐藏与审计关联保留断言。
+
 ## [0.9.2] - 2026-12-01
 
 主题：关闭 SSRF 缺口、补齐导出历史与 Webhook 联动体验。

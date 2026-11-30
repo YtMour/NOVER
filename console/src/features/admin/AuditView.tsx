@@ -5,7 +5,7 @@ import { StatusMessage } from '../../components/StatusMessage'
 import { SkeletonRows } from '../../components/Skeleton'
 import { loadAuditEvents } from '../../lib/api'
 import { downloadAuditExport, saveAuditExport, type AuditExportFormat } from '../../lib/apiAuditExport'
-import { createAuditExportJob, downloadAuditExportJob, listAuditExportJobs, loadAuditExportJob, type AuditExportJob } from '../../lib/apiAuditJob'
+import { cancelAuditExportJob, createAuditExportJob, downloadAuditExportJob, listAuditExportJobs, loadAuditExportJob, type AuditExportJob } from '../../lib/apiAuditJob'
 import { describeError } from '../../lib/errors'
 import type { AuditEvent } from '../../types'
 
@@ -19,10 +19,11 @@ const JOB_POLL_LIMIT = 60
 const RESOURCE_TYPES = ['product', 'product_release', 'product_image', 'asset', 'redeem_code', 'entitlement', 'member', 'operator_user', 'join_application', 'platform_settings']
 const KNOWN_ACTIONS = ['PRODUCT_DRAFT_CREATED', 'PRODUCT_CONTENT_UPDATED', 'PRODUCT_STATUS_UPDATED', 'PRODUCT_RELEASE_CREATED', 'PRODUCT_RELEASE_STATUS_UPDATED', 'PRODUCT_IMAGE_UPLOADED', 'PRODUCT_IMAGE_DELETED', 'ASSET_UPLOADED', 'ASSET_DELETED', 'CODES_ISSUED', 'SUSPEND', 'RESUME', 'REVOKE', 'REFUND', 'MEMBER_CREATED', 'MEMBER_UPDATED', 'PASSWORD_CHANGED', 'JOIN_APPLICATION_REVIEWED', 'PLATFORM_SETTINGS_UPDATED']
 
-export function AuditView({ token }: { token: string }) {
+export function AuditView({ token, initialResourceId = '' }: { token: string; initialResourceId?: string }) {
   const [actionInput, setActionInput] = useState('')
   const [resourceTypeInput, setResourceTypeInput] = useState('')
-  const [filters, setFilters] = useState({ action: '', resource_type: '' })
+  const [resourceIDInput, setResourceIDInput] = useState(initialResourceId)
+  const [filters, setFilters] = useState({ action: '', resource_type: '', resource_id: initialResourceId })
   const [exporting, setExporting] = useState<AuditExportFormat | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [job, setJob] = useState<AuditExportJob | null>(null)
@@ -34,17 +35,23 @@ export function AuditView({ token }: { token: string }) {
   const audit = useInfiniteQuery({
     queryKey: ['audit-events', token, filters],
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => loadAuditEvents(token, { limit: PAGE_SIZE, offset: pageParam, action: filters.action, resource_type: filters.resource_type }),
+    queryFn: ({ pageParam }) => loadAuditEvents(token, { limit: PAGE_SIZE, offset: pageParam, action: filters.action, resource_type: filters.resource_type, resource_id: filters.resource_id }),
     getNextPageParam: (lastPage) => lastPage.has_more ? lastPage.offset + lastPage.limit : undefined,
     retry: false,
   })
   const items = audit.data?.pages.flatMap((page) => page.items) ?? []
   const total = audit.data?.pages[0]?.total
 
+  useEffect(() => {
+    if (!initialResourceId) return
+    setResourceIDInput(initialResourceId)
+    setFilters((current) => ({ ...current, resource_id: initialResourceId }))
+  }, [initialResourceId])
+
   function applyFilters(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const next = { action: actionInput.trim(), resource_type: resourceTypeInput.trim() }
-    if (next.action === filters.action && next.resource_type === filters.resource_type) {
+    const next = { action: actionInput.trim(), resource_type: resourceTypeInput.trim(), resource_id: resourceIDInput.trim() }
+    if (next.action === filters.action && next.resource_type === filters.resource_type && next.resource_id === filters.resource_id) {
       void audit.refetch()
       return
     }
@@ -54,7 +61,8 @@ export function AuditView({ token }: { token: string }) {
   function resetFilters() {
     setActionInput('')
     setResourceTypeInput('')
-    setFilters({ action: '', resource_type: '' })
+    setResourceIDInput('')
+    setFilters({ action: '', resource_type: '', resource_id: '' })
   }
 
   // 导出最近 1000 条事件；租户与权限都在服务端按会话判定，失败展示
@@ -96,6 +104,16 @@ export function AuditView({ token }: { token: string }) {
     setRecentError(null)
     try {
       saveAuditExport(await downloadAuditExportJob(token, target))
+    } catch (error) {
+      setRecentError(describeError(error))
+    }
+  }
+
+  async function cancelRecentJob(target: AuditExportJob) {
+    setRecentError(null)
+    try {
+      await cancelAuditExportJob(token, target.id)
+      await refreshRecentJobs()
     } catch (error) {
       setRecentError(describeError(error))
     }
@@ -177,7 +195,9 @@ export function AuditView({ token }: { token: string }) {
               <span>{item.result ? `${item.result.rows} 行 · ${formatBytes(item.result.size_bytes)}` : item.last_error ?? '—'}</span>
               <span>{item.status === 'DONE' && item.result?.download_url
                 ? <button className="button button-secondary" type="button" onClick={() => void downloadRecentJob(item)}><Download size={14} />下载</button>
-                : <span className="muted">—</span>}</span>
+                : item.status === 'PENDING'
+                  ? <button className="button button-secondary" type="button" onClick={() => void cancelRecentJob(item)}>取消</button>
+                  : <span className="muted">—</span>}</span>
             </div>
           ))}
         </div>
@@ -186,6 +206,7 @@ export function AuditView({ token }: { token: string }) {
     <form className="audit-filter-bar" onSubmit={applyFilters}>
       <label>操作动作 action<input value={actionInput} onChange={(event) => setActionInput(event.target.value)} maxLength={64} list="audit-actions" placeholder="例如：REFUND" /><datalist id="audit-actions">{KNOWN_ACTIONS.map((action) => <option value={action} key={action} />)}</datalist></label>
       <label>资源类型 resource_type<input value={resourceTypeInput} onChange={(event) => setResourceTypeInput(event.target.value)} maxLength={64} list="audit-resource-types" placeholder="例如：redeem_code" /><datalist id="audit-resource-types">{RESOURCE_TYPES.map((type) => <option value={type} key={type} />)}</datalist></label>
+      <label>资源 ID resource_id<input value={resourceIDInput} onChange={(event) => setResourceIDInput(event.target.value)} maxLength={128} placeholder="深链自动填入" /></label>
       <div className="audit-filter-actions">
         <button className="button button-secondary" type="submit" disabled={audit.isFetching}><ListFilter size={15} />查询</button>
         <button className="button button-secondary" type="button" onClick={resetFilters} disabled={audit.isFetching && !items.length}><RefreshCw size={15} />重置</button>

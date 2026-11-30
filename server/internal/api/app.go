@@ -75,6 +75,7 @@ func (a *App) Handler() http.Handler {
 			r.With(a.requirePermission(permissionAuditRead)).Get("/audit-events", a.listAuditEvents)
 			a.mountOperatorAuditExportRoutes(r)
 			a.mountOperatorAuditJobRoutes(r)
+			r.With(a.requirePermission(permissionActivityRead)).Get("/ops/health", a.getOpsHealth)
 			a.mountOperatorWebhookRoutes(r)
 			r.With(a.requirePermission(permissionApplicationRead)).Get("/applications", a.listJoinApplications)
 			r.With(a.requirePermission(permissionApplicationReview)).Post("/applications/{applicationID}/review", a.reviewJoinApplication)

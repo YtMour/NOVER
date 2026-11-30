@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, ChevronDown, Clock3, Download, Inbox, LifeBuoy, Paperclip, RefreshCw, Send, Upload, X } from 'lucide-react'
 import { StatusMessage } from '../../components/StatusMessage'
@@ -133,11 +133,15 @@ function countOf(value: string) {
   return Array.from(value).length
 }
 
-export function SupportView({ token, canManage }: { token: string; canManage: boolean }) {
+export function SupportView({ token, canManage, initialTicketId = '' }: { token: string; canManage: boolean; initialTicketId?: string }) {
   const toast = useToast()
   const queryClient = useQueryClient()
   const [status, setStatus] = useState<StatusFilter>('ALL')
-  const [selectedId, setSelectedId] = useState('')
+  const [selectedId, setSelectedId] = useState(initialTicketId)
+
+  useEffect(() => {
+    if (initialTicketId) setSelectedId(initialTicketId)
+  }, [initialTicketId])
   const [replyBody, setReplyBody] = useState('')
   const [replyError, setReplyError] = useState('')
   const [downloadingID, setDownloadingID] = useState('')

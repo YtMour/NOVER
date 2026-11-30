@@ -289,6 +289,7 @@ const auditQuerySchema = z.object({
   offset: z.number().int().min(0),
   action: z.string().trim().max(64),
   resource_type: z.string().trim().max(64),
+  resource_id: z.string().trim().max(128),
 })
 
 export function loadAuditEvents(token: string, query: AuditEventQuery = {}) {
@@ -297,10 +298,12 @@ export function loadAuditEvents(token: string, query: AuditEventQuery = {}) {
     offset: query.offset ?? 0,
     action: query.action ?? '',
     resource_type: query.resource_type ?? '',
+    resource_id: query.resource_id ?? '',
   })
   const params = new URLSearchParams({ limit: String(input.limit), offset: String(input.offset) })
   if (input.action) params.set('action', input.action)
   if (input.resource_type) params.set('resource_type', input.resource_type)
+  if (input.resource_id) params.set('resource_id', input.resource_id)
   return request<AuditEventList>(operatorEndpoint(`/audit-events?${params.toString()}`), { headers: withBearer(token) })
 }
 

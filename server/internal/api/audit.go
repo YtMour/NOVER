@@ -26,22 +26,23 @@ func (a *App) listAuditEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	action := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("action")))
 	resourceType := strings.TrimSpace(r.URL.Query().Get("resource_type"))
-	if len(action) > 64 || len(resourceType) > 64 {
-		writeError(w, http.StatusBadRequest, "invalid_audit_filter", "Audit filters must be at most 64 characters.")
+	resourceID := strings.TrimSpace(r.URL.Query().Get("resource_id"))
+	if len(action) > 64 || len(resourceType) > 64 || len(resourceID) > 128 {
+		writeError(w, http.StatusBadRequest, "invalid_audit_filter", "Audit filters must be at most 64 characters (resource_id 128).")
 		return
 	}
 
 	var total int
-	if err := a.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM admin_events WHERE tenant_id=$1 AND ($2='' OR action=$2) AND ($3='' OR resource_type=$3)`, identity.TenantID, action, resourceType).Scan(&total); err != nil {
+	if err := a.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM admin_events WHERE tenant_id=$1 AND ($2='' OR action=$2) AND ($3='' OR resource_type=$3) AND ($4='' OR resource_id=$4)`, identity.TenantID, action, resourceType, resourceID).Scan(&total); err != nil {
 		a.logError(r, "count audit events failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Audit events could not be loaded.")
 		return
 	}
 	rows, err := a.db.Query(r.Context(), `SELECT id, actor, action, resource_type, resource_id, metadata_json, created_at
 		FROM admin_events
-		WHERE tenant_id=$1 AND ($2='' OR action=$2) AND ($3='' OR resource_type=$3)
+		WHERE tenant_id=$1 AND ($2='' OR action=$2) AND ($3='' OR resource_type=$3) AND ($4='' OR resource_id=$4)
 		ORDER BY created_at DESC, id DESC
-		LIMIT $4 OFFSET $5`, identity.TenantID, action, resourceType, limit, offset)
+		LIMIT $5 OFFSET $6`, identity.TenantID, action, resourceType, resourceID, limit, offset)
 	if err != nil {
 		a.logError(r, "list audit events failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Audit events could not be loaded.")

@@ -85,6 +85,7 @@ ReactBits 是可复制组件参考集合，不是本项目依赖的运行时包�
 - [2026-11-30 v0.9.0 审计](docs/audit-2026-11-30-v0.9.0.md)：出站 Webhook、异步任务与审计导出、可选 Redis 共享限流
 - [2026-12-01 v0.9.1 审计](docs/audit-2026-12-01-v0.9.1.md)：v0.9.0 审计缺陷修复、并发/压力与安全验证
 - [2026-12-01 v0.9.2 审计](docs/audit-2026-12-01-v0.9.2.md)：Webhook SSRF 防护、导出历史与投递联动
+- [2026-12-01 v0.10.0 审计](docs/audit-2026-12-01-v0.10.0.md)：命令面板、深链、健康聚合、导出取消与 Webhook 软删除
 - [v0.10.0 计划](docs/v0.10.0-plan.md)：命令面板、跨模块深链与运营健康中心
 - [CHANGELOG](CHANGELOG.md)：版本变更记录
 
@@ -107,6 +108,8 @@ MVP 已包含 Go API、两个独立 React 前端、PostgreSQL schema 和 Docker 
 2026-11-30 发布 v0.8.0「存储与安全加固」：交付文件与工单附件增加扩展名白名单、魔数与 ZIP 结构校验（防伪造扩展名、路径穿越与 ZIP 炸弹），`maintenance` 可清理孤儿附件；新增两租户负向矩阵证明商品/文件/兑换码/工单/附件/通知/下载/退款互不可见；审计日志支持 CSV/JSON 导出；新增租户级强制 MFA 与运营令牌双密钥轮换窗口。S3/MinIO 仍为可选备用，本地存储不引入对象存储依赖。
 
 2026-11-30 发布 v0.9.0「规模化与集成」：租户可配置出站 Webhook（退款与工单事件 HMAC 签名投递、指数退避重试、死信与重放），审计导出超过同步上限时转数据库任务队列后台生成并按任务下载；新增可选 `REDIS_URL`，配置后兑换/登录/上传等限流跨实例共享，Redis 故障自动回退进程内，不阻断业务。对象存储仍未接入，本地卷仍是唯一必需后端。
+
+2026-12-01 发布 v0.10.0「找得到、连得上、看得懂」：控制台新增 ⌘/Ctrl+K 全局命令面板（商品、工单、Webhook、页面）与 `#view?focus=id` 跨模块深链；顶部运营健康条读取 `GET /ops/health` 聚合异常并一键跳转；审计支持 `resource_id` 过滤与排队导出取消；Webhook 端点改为软删除，保留投递历史，已删除端点拒绝重放。
 
 ## 本地运行
 
@@ -203,10 +206,12 @@ $env:TEST_STORAGE_DIR = "D:\NOVER\tmp\integration-storage"
 | `GET` | `/api/v1/cp-7f3c/sessions` | 查看当前账号有效会话 |
 | `POST` | `/api/v1/cp-7f3c/sessions/{id}/revoke` | 撤销指定会话 |
 | `POST` | `/api/v1/cp-7f3c/sessions/revoke-others` | 撤销除当前设备外的会话 |
-| `GET` | `/api/v1/cp-7f3c/audit-events` | 租户审计日志（筛选 + 分页） |
+| `GET` | `/api/v1/cp-7f3c/audit-events` | 租户审计日志（action/resource_type/resource_id 筛选 + 分页） |
 | `GET` | `/api/v1/cp-7f3c/audit-events/export` | 审计导出（CSV/JSON，时间范围，最多 5000 条） |
 | `POST` | `/api/v1/cp-7f3c/audit-exports` | 后台生成大导出（任务 + 24 小时可下载） |
 | `GET` | `/api/v1/cp-7f3c/audit-exports/{id}` | 导出任务状态与下载地址 |
+| `DELETE` | `/api/v1/cp-7f3c/audit-exports/{id}` | 取消排队中的导出任务（仅 PENDING） |
+| `GET` | `/api/v1/cp-7f3c/ops/health` | 租户内投递/导出/工单健康聚合 |
 | `GET/PUT` | `/api/v1/cp-7f3c/security` | 租户强制 MFA 策略与当前操作者 MFA 状态 |
 | `GET/POST` | `/api/v1/cp-7f3c/webhooks` | 出站 Webhook 端点（HMAC 签名投递） |
 | `GET` | `/api/v1/cp-7f3c/webhooks/deliveries` | 投递记录与死信（可重放） |

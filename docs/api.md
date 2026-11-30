@@ -357,6 +357,7 @@ curl -s -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login/mfa \
 | `GET` | `/audit-exports` | `audit.read` |
 | `POST` | `/audit-exports` | `audit.read` |
 | `GET` | `/audit-exports/{id}` | `audit.read` |
+| `DELETE` | `/audit-exports/{id}` | `audit.read`（仅取消 `PENDING`） |
 | `GET` | `/audit-exports/{id}/download` | `audit.read` |
 | `GET/PUT` | `/security` | `settings.read` / `settings.manage` |
 | `GET/POST` | `/webhooks` | `webhook.read` / `webhook.manage` |
@@ -366,6 +367,7 @@ curl -s -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login/mfa \
 | `GET` | `/webhooks/deliveries` | `webhook.read` |
 | `POST` | `/webhooks/deliveries/{id}/replay` | `webhook.manage` |
 | `GET` | `/system/status` | `settings.read` |
+| `GET` | `/ops/health` | `activity.read` |
 
 审核动作：`REVIEW`、`APPROVE`、`REJECT`。重复审核已完成状态返回 `409 application_status_conflict`；审核通过激活独立租户 OWNER。
 
@@ -386,8 +388,10 @@ curl -s -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login/mfa \
 审计日志：
 
 ```text
-GET /audit-events?limit=50&offset=0&action=REFUND&resource_type=redeem_code
+GET /audit-events?limit=50&offset=0&action=REFUND&resource_type=redeem_code&resource_id=<id>
 ```
+
+- `resource_id`（v0.10.0）为精确匹配，最长 128 字符，用于控制台跨模块深链（商品、工单、Webhook 端点等）；超长返回 `400 invalid_audit_filter`。
 
 ```json
 {
@@ -440,10 +444,12 @@ GET  /api/v1/cp-7f3c/audit-exports?limit=10
 → {"items":[{"id","status","attempts","last_error","created_at","result":{...}|null}],"limit":10}
 GET  /api/v1/cp-7f3c/audit-exports/{id}
 → {"id","status","attempts","last_error","created_at","result":{"rows","size_bytes","format","expires_at","download_url"}|null}
+DELETE /api/v1/cp-7f3c/audit-exports/{id}   → 200 {"status":"FAILED","cancelled":true}
 GET  /api/v1/cp-7f3c/audit-exports/{id}/download
 ```
 
 - 状态 `PENDING → RUNNING → DONE | FAILED`；`download_url` 仅在 `DONE` 且未过期（24 小时）时出现。
+- `DELETE /audit-exports/{id}`（v0.10.0）只取消 `PENDING` 任务，置 `FAILED` 且 `last_error='cancelled by operator'`；`RUNNING` 或已结束任务返回 `409 export_not_cancellable`，不存在返回 `404 export_not_found`。
 - `GET /audit-exports?limit=` 返回当前租户最近任务（默认 10，最大 50），用于刷新页面后继续下载；`limit` 非法返回 `400 invalid_pagination`。
 - 每租户最多 3 个 `PENDING/RUNNING` 任务，超出返回 `409 export_limit_reached`。
 - 下载与同步导出的 CSV/JSON 语义一致，文件名 `audit-events-YYYYMMDD.csv|json`；过期、跨租户或不存在统一 `404 export_not_found`。
@@ -461,9 +467,10 @@ POST /api/v1/cp-7f3c/webhooks
 - 事件白名单：`refund.applied`、`ticket.created`、`ticket.replied`；地址必须 `https`（`development` 环境允许 `http://localhost` / `127.0.0.1`）；每租户最多 10 个端点。
 - **目标地址校验（v0.9.2）**：保存、修改、测试与投递都会解析主机名并拒绝私网/回环（生产）/链路本地/CGNAT/未指定地址（生产环境额外拒绝 benchmark 地址）；投递时在 `DialContext` 复查解析结果，防 DNS rebinding。开发与测试环境允许回环与 198.18.0.0/15 本地代理 fake-ip 段以便本地接收器，生产环境禁止。
 - `PUT /webhooks/{id}` 全量更新；置 `enabled=false` 会同时把该端点 `PENDING` 投递置 `FAILED`（`last_error=endpoint disabled`），dispatcher 只领取启用端点。`POST /webhooks/{id}/rotate-secret` 轮换并一次性返回新 secret，同时把 `PENDING` 投递置 `FAILED`（`secret rotated; replay after updating the receiver`），更新接收端后再重放；`POST /webhooks/{id}/test` 同步测试并返回 `{ok,status_code,error?}`，非 2xx 时 `error` 为 `HTTP <code>`。
+- **软删除（v0.10.0）**：`DELETE /webhooks/{id}` 将端点标记 `deleted_at` 并禁用，不再出现在列表、不参与投递；其历史投递保留（列表仍显示端点名），排队中的 `PENDING` 投递置 `FAILED`（`last_error=endpoint deleted`）。对已删除端点重放返回 `409 webhook_disabled`，再次删除返回 `404 webhook_not_found`。
 - 投递请求头：`X-NOVER-Timestamp`、`X-NOVER-Event`、`X-NOVER-Delivery`、`X-NOVER-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`；body 为 `{id,event,created_at,data}`。
 - 失败重试 30s/2m/10m/1h/6h，第 5 次进入 `DEAD`；`POST /webhooks/deliveries/{id}/replay` 仅接受 `FAILED`/`DEAD`，重放后 `attempts=0`。dispatcher 以 `locked_at/locked_by` 租约（10 分钟）领取，多实例不会重复投递。
-- 错误码：`invalid_webhook`(400，含非法 URL/事件/状态)、`webhook_not_found`(404)、`webhook_limit_reached`(409)。
+- 错误码：`invalid_webhook`(400，含非法 URL/事件/状态)、`webhook_not_found`(404)、`webhook_limit_reached`(409)、`webhook_disabled`(409，向已停用/已删除端点重放)。
 - 新增权限 `webhook.read` / `webhook.manage`（租户 OWNER/ADMIN 与平台所有者）。
 
 系统状态（升级/运维观测）：
@@ -493,6 +500,22 @@ GET /api/v1/cp-7f3c/system/status
 ```
 
 `pending > 0` 表示需要执行迁移（`nover-migrate -apply` 或重启 API）。迁移 CLI 与升级流程见[升级指南](upgrade.md)。
+
+运营健康聚合（v0.10.0）：
+
+```text
+GET /api/v1/cp-7f3c/ops/health
+→ {
+  "generated_at": "2026-12-01T03:00:00Z",
+  "failed_webhooks": 1, "dead_webhooks": 0, "pending_webhooks": 2,
+  "failed_exports": 1, "active_exports": 1,
+  "open_tickets": 3, "overdue_tickets": 1, "unresponded_first": 1
+}
+```
+
+- 权限 `activity.read`；所有计数按运营会话 `tenant_id` 聚合，无跨租户数据。
+- `failed_webhooks`/`dead_webhooks`/`pending_webhooks` 来自投递表；`failed_exports`/`active_exports` 指异步审计导出（`FAILED` / `PENDING+RUNNING`）。
+- `overdue_tickets` 为 `OPEN/PENDING` 且已过 `resolve_due`；`unresponded_first` 为 `OPEN` 且未首次响应并已过 `first_response_due`。
 
 ### 5.5 售后工单
 
