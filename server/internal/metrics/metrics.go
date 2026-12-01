@@ -95,6 +95,65 @@ func (r *Registry) Render() string {
 	return builder.String()
 }
 
+// OperationalSnapshot is the cross-tenant operational aggregate behind
+// /metrics. The API layer produces it from read-only SQL and renders it here so
+// the exposition format stays in one place.
+//
+// Status gauges are status -> count maps without a tenant label: the snapshot is
+// an all-tenants rollup, so its cardinality is bounded by the schema's own
+// status enums instead of growing with tenants.
+type OperationalSnapshot struct {
+	WebhookDeliveries    map[string]int64
+	AuditExports         map[string]int64
+	EntitlementsActive   int64
+	RedeemCodesAvailable int64
+}
+
+// RenderOperational renders the operational gauges as Prometheus text. ok is
+// false when the database snapshot could not be read: only the health marker is
+// emitted then, so a scrape never sees stale or invented counts.
+func RenderOperational(snapshot OperationalSnapshot, ok bool) string {
+	var builder strings.Builder
+	builder.WriteString("# HELP nover_operational_metrics_ok Whether the operational gauge snapshot was read from PostgreSQL.\n")
+	builder.WriteString("# TYPE nover_operational_metrics_ok gauge\n")
+	if !ok {
+		builder.WriteString("nover_operational_metrics_ok 0\n")
+		return builder.String()
+	}
+	builder.WriteString("nover_operational_metrics_ok 1\n")
+	writeStatusGauge(&builder, "nover_webhook_deliveries", "Webhook delivery rows by status across all tenants.",
+		snapshot.WebhookDeliveries)
+	writeStatusGauge(&builder, "nover_audit_exports", "Asynchronous audit export jobs by status across all tenants.",
+		snapshot.AuditExports)
+	writeValueGauge(&builder, "nover_entitlements_active", "Entitlements that are ACTIVE and not yet expired across all tenants.",
+		snapshot.EntitlementsActive)
+	writeValueGauge(&builder, "nover_redeem_codes_available", "Redeem codes still ASSIGNED and not yet expired across all tenants.",
+		snapshot.RedeemCodesAvailable)
+	return builder.String()
+}
+
+// writeStatusGauge emits one gauge with a single status label. Statuses are
+// sorted so consecutive scrapes diff cleanly, and any status the caller seeded
+// with zero stays visible.
+func writeStatusGauge(builder *strings.Builder, name, help string, counts map[string]int64) {
+	builder.WriteString("# HELP " + name + " " + help + "\n")
+	builder.WriteString("# TYPE " + name + " gauge\n")
+	statuses := make([]string, 0, len(counts))
+	for status := range counts {
+		statuses = append(statuses, status)
+	}
+	sort.Strings(statuses)
+	for _, status := range statuses {
+		builder.WriteString(fmt.Sprintf("%s{status=\"%s\"} %d\n", name, escape(status), counts[status]))
+	}
+}
+
+func writeValueGauge(builder *strings.Builder, name, help string, value int64) {
+	builder.WriteString("# HELP " + name + " " + help + "\n")
+	builder.WriteString("# TYPE " + name + " gauge\n")
+	builder.WriteString(fmt.Sprintf("%s %d\n", name, value))
+}
+
 func escape(value string) string {
 	value = strings.ReplaceAll(value, "\\", "\\\\")
 	value = strings.ReplaceAll(value, "\"", "\\\"")

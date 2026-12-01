@@ -8,10 +8,548 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/x-icon" href="/favicon.ico" sizes="any" />
     <title>知屿 NOVER · 数字交付空间</title>
+    <style>
+      /* 首屏启动骨架：styles.css 与入口脚本尚未到达时，用这段内联样式撑住首屏。
+         色值硬编码为浅色，再由 html[data-theme="dark"] 与 prefers-color-scheme 覆盖；
+         不依赖任何外部字体或图片。React 挂载后 createRoot 会清空 #root，骨架随之消失。
+         这里的类名全部来自 styles.css 的既有定义（topbar、home-hero、product-grid、
+         product-card、skeleton 系列占位与 sr-only），规则统一用 #boot-skeleton 限定
+         作用域，因此挂载后不会影响真实页面。 */
+      :root {
+        --boot-bg: #f6f6f3;
+        --boot-ink: #17191c;
+        --boot-surface: #fff;
+        --boot-line: #e3e4e1;
+        --boot-base: #e8edee;
+        --boot-sheen: #f5f8f8;
+        --boot-hero: #1d2528;
+        --boot-hero-base: #2b3538;
+        --boot-hero-sheen: #3a4548;
+        --boot-hero-line: #ffffff1f;
+      }
+
+      html[data-theme="dark"] {
+        --boot-bg: #101415;
+        --boot-ink: #e7ebec;
+        --boot-surface: #191e20;
+        --boot-line: #2d3538;
+        --boot-base: #212a2d;
+        --boot-sheen: #2b3538;
+        --boot-hero: #161c1e;
+        --boot-hero-base: #212a2d;
+        --boot-hero-sheen: #2b3538;
+        --boot-hero-line: #ffffff14;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --boot-bg: #101415;
+          --boot-ink: #e7ebec;
+          --boot-surface: #191e20;
+          --boot-line: #2d3538;
+          --boot-base: #212a2d;
+          --boot-sheen: #2b3538;
+          --boot-hero: #161c1e;
+          --boot-hero-base: #212a2d;
+          --boot-hero-sheen: #2b3538;
+          --boot-hero-line: #ffffff14;
+        }
+      }
+
+      html {
+        background: var(--boot-bg);
+      }
+
+      body {
+        margin: 0;
+        min-width: 320px;
+        color: var(--boot-ink);
+        background: var(--boot-bg);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+
+      #boot-skeleton {
+        display: flex;
+        flex-direction: column;
+        min-height: 100vh;
+        background: var(--boot-bg);
+        /* 骨架纯展示：不吃点击、不可选中，也不产生横向滚动。 */
+        pointer-events: none;
+        user-select: none;
+        overflow-x: clip;
+      }
+
+      /* styles.css 的 base 层尚未加载，这里补上同样的 box-sizing 语义，
+         否则带 padding 的 hero/卡片会按 content-box 撑出父容器。 */
+      #boot-skeleton,
+      #boot-skeleton *,
+      #boot-skeleton *::before,
+      #boot-skeleton *::after {
+        box-sizing: border-box;
+      }
+
+      #boot-skeleton .skeleton-block,
+      #boot-skeleton .skeleton-line {
+        display: block;
+        border-radius: 4px;
+        background: linear-gradient(100deg, var(--boot-base) 24%, var(--boot-sheen) 44%, var(--boot-base) 64%);
+        background-size: 240% 100%;
+        animation: boot-skeleton-sheen 1.6s ease-in-out infinite;
+      }
+
+      #boot-skeleton .skeleton-line {
+        height: 10px;
+        margin-bottom: 10px;
+      }
+
+      #boot-skeleton .skeleton-line:last-child {
+        margin-bottom: 0;
+      }
+
+      #boot-skeleton .skeleton-line--kicker {
+        width: 30%;
+        height: 8px;
+        margin-bottom: 12px;
+      }
+
+      #boot-skeleton .skeleton-line--index {
+        width: 38%;
+        height: 8px;
+        margin: 8px 0 14px;
+      }
+
+      #boot-skeleton .skeleton-line--lg {
+        width: 74%;
+        height: 16px;
+        margin-bottom: 12px;
+      }
+
+      #boot-skeleton .skeleton-line--short {
+        width: 60%;
+      }
+
+      #boot-skeleton .skeleton-line--foot {
+        width: 34%;
+        height: 9px;
+        margin: 0;
+      }
+
+      #boot-skeleton .skeleton-line--foot-short {
+        width: 22%;
+        height: 9px;
+        margin: 0;
+      }
+
+      #boot-skeleton .skeleton-line--button {
+        width: 96px;
+        height: 32px;
+        border-radius: 6px;
+        margin: 0;
+      }
+
+      #boot-skeleton .skeleton-line--section-title {
+        width: 210px;
+        height: 20px;
+        margin: 0;
+      }
+
+      #boot-skeleton .skeleton-block.skeleton-title-block {
+        width: 66%;
+        height: 54px;
+        margin: 14px 0 20px;
+        border-radius: 8px;
+      }
+
+      #boot-skeleton .skeleton-block.skeleton-icon-block {
+        flex: none;
+        width: 38px;
+        height: 38px;
+        border-radius: 5px;
+      }
+
+      #boot-skeleton .skeleton-block.skeleton-panel-button {
+        width: 100%;
+        height: 42px;
+        margin-top: 20px;
+        border-radius: 6px;
+      }
+
+      /* 顶栏：与 .topbar 等高同宽，左侧品牌、右侧操作位用占位块表示。 */
+      #boot-skeleton .topbar {
+        display: flex;
+        align-items: center;
+        width: min(1160px, 100% - 64px);
+        height: 82px;
+        margin: 0 auto;
+        border-bottom: 1px solid var(--boot-line);
+      }
+
+      #boot-skeleton .brand-mark {
+        display: inline-flex;
+        align-items: center;
+        gap: 11px;
+      }
+
+      #boot-skeleton .brand-mark .skeleton-block {
+        flex: none;
+        width: 29px;
+        height: 29px;
+        border-radius: 8px;
+      }
+
+      #boot-skeleton .brand-mark .skeleton-line {
+        width: 68px;
+        height: 15px;
+        margin: 0;
+      }
+
+      #boot-skeleton .top-navigation {
+        display: flex;
+        align-items: center;
+        margin-left: 72px;
+      }
+
+      #boot-skeleton .top-navigation .skeleton-line {
+        width: 56px;
+        height: 10px;
+        margin: 0;
+      }
+
+      #boot-skeleton .join-link {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        margin-left: auto;
+        padding: 0 12px;
+      }
+
+      #boot-skeleton .join-link .skeleton-line {
+        width: 52px;
+        height: 10px;
+        margin: 0;
+      }
+
+      #boot-skeleton .theme-toggle {
+        flex: none;
+        width: 38px;
+        height: 38px;
+        margin-left: 10px;
+        background: var(--boot-surface);
+        border: 1px solid var(--boot-line);
+        border-radius: 7px;
+      }
+
+      /* 主内容：与真实的 main-content / home-hero / catalog-section 保持同一套宽度与留白。 */
+      #boot-skeleton .main-content {
+        flex: 1;
+        width: min(1100px, 100% - 64px);
+        margin: 0 auto;
+        padding: 70px 0 84px;
+      }
+
+      #boot-skeleton .home-hero {
+        display: flex;
+        align-items: center;
+        width: calc(100% - 48px);
+        min-height: clamp(500px, 39vw, 570px);
+        margin: 24px auto 0;
+        padding: clamp(42px, 5vw, 72px);
+        background: var(--boot-hero);
+        border-radius: 14px;
+        box-shadow: inset 0 0 0 1px var(--boot-hero-line);
+      }
+
+      #boot-skeleton .home-hero-copy {
+        flex: 1 1 auto;
+        width: 100%;
+        min-width: 0;
+        max-width: 700px;
+      }
+
+      #boot-skeleton .home-hero .skeleton-block,
+      #boot-skeleton .home-hero .skeleton-line {
+        background: linear-gradient(100deg, var(--boot-hero-base) 24%, var(--boot-hero-sheen) 44%, var(--boot-hero-base) 64%);
+        background-size: 240% 100%;
+      }
+
+      #boot-skeleton .home-hero .skeleton-line--kicker {
+        width: 132px;
+      }
+
+      #boot-skeleton .home-hero .skeleton-line--lg {
+        width: 88%;
+      }
+
+      #boot-skeleton .home-hero .skeleton-line--button {
+        width: 132px;
+        height: 40px;
+        margin-top: 30px;
+      }
+
+      #boot-skeleton .catalog-section {
+        width: calc(100% - 48px);
+        margin: 0 auto;
+        padding: 64px 0 80px;
+      }
+
+      #boot-skeleton .section-heading-row {
+        display: flex;
+        align-items: end;
+        justify-content: space-between;
+        margin-bottom: 22px;
+      }
+
+      #boot-skeleton .section-heading-row .skeleton-line--kicker {
+        width: 132px;
+        height: 8px;
+        margin: 0 0 10px;
+      }
+
+      #boot-skeleton .product-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 13px;
+      }
+
+      #boot-skeleton .product-card {
+        display: flex;
+        flex-direction: column;
+        min-height: 205px;
+        padding: 0;
+        overflow: hidden;
+        background: var(--boot-surface);
+        border: 1px solid var(--boot-line);
+        border-radius: 6px;
+      }
+
+      #boot-skeleton .product-card-cover {
+        flex: none;
+        height: 132px;
+        border-bottom: 1px solid var(--boot-line);
+        border-radius: 0;
+      }
+
+      #boot-skeleton .product-card-copy {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        padding: 18px;
+      }
+
+      #boot-skeleton .product-card-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: auto;
+        padding-top: 12px;
+        border-top: 1px solid var(--boot-line);
+      }
+
+      /* 兑换卡：与 .surface-panel + .redeem-tool 的观感一致。 */
+      #boot-skeleton .surface-panel {
+        background: var(--boot-surface);
+        border: 1px solid var(--boot-line);
+        border-radius: 6px;
+      }
+
+      #boot-skeleton .redeem-tool {
+        max-width: 465px;
+        margin: 56px 0 0 auto;
+        padding: 30px;
+      }
+
+      #boot-skeleton .panel-heading {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding-bottom: 25px;
+        border-bottom: 1px solid var(--boot-line);
+      }
+
+      @media (max-width: 1050px) {
+        #boot-skeleton .product-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      @media (max-width: 760px) {
+        #boot-skeleton .topbar {
+          width: calc(100% - 28px);
+          height: 70px;
+        }
+
+        #boot-skeleton .top-navigation {
+          margin-left: auto;
+          margin-right: 12px;
+        }
+
+        #boot-skeleton .join-link {
+          margin-left: 0;
+          padding: 0 8px;
+        }
+
+        #boot-skeleton .main-content {
+          width: 100%;
+          padding: 0 0 60px;
+        }
+
+        #boot-skeleton .home-hero {
+          align-items: flex-end;
+          width: calc(100% - 24px);
+          min-height: 570px;
+          margin-top: 12px;
+          padding: 30px 24px 34px;
+        }
+
+        #boot-skeleton .catalog-section {
+          width: calc(100% - 24px);
+          padding: 52px 0 62px;
+        }
+
+        #boot-skeleton .product-grid {
+          grid-template-columns: 1fr;
+          gap: 10px;
+        }
+
+        #boot-skeleton .product-card {
+          min-height: 405px;
+        }
+
+        #boot-skeleton .product-card-cover {
+          height: 235px;
+        }
+
+        #boot-skeleton .redeem-tool {
+          max-width: none;
+          margin: 40px 0 0;
+          padding: 20px 17px;
+        }
+      }
+
+      /* 尊重系统减弱动效设置：停止 shimmer，只保留静态色块。 */
+      @media (prefers-reduced-motion: reduce) {
+        #boot-skeleton .skeleton-block,
+        #boot-skeleton .skeleton-line {
+          animation: none;
+          background: var(--boot-base);
+        }
+
+        #boot-skeleton .home-hero .skeleton-block,
+        #boot-skeleton .home-hero .skeleton-line {
+          background: var(--boot-hero-base);
+        }
+      }
+
+      @keyframes boot-skeleton-sheen {
+        0% {
+          background-position: 130% 0;
+        }
+
+        100% {
+          background-position: -30% 0;
+        }
+      }
+    </style>
     <script src="/theme-init.js"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-skeleton" aria-busy="true">
+        <p class="sr-only" role="status">正在打开知屿交付空间，内容马上呈现。</p>
+        <header class="topbar" aria-hidden="true">
+          <span class="brand-mark">
+            <span class="skeleton-block"></span>
+            <span class="skeleton-line"></span>
+          </span>
+          <nav class="top-navigation">
+            <span class="skeleton-line"></span>
+          </nav>
+          <span class="join-link"><span class="skeleton-line"></span></span>
+          <span class="theme-toggle"></span>
+        </header>
+        <main class="main-content" aria-hidden="true">
+          <section class="home-hero">
+            <div class="home-hero-copy">
+              <span class="skeleton-line skeleton-line--kicker"></span>
+              <span class="skeleton-block skeleton-title-block"></span>
+              <span class="skeleton-line skeleton-line--lg"></span>
+              <span class="skeleton-line skeleton-line--short"></span>
+              <span class="skeleton-line skeleton-line--button"></span>
+            </div>
+          </section>
+          <section class="catalog-section">
+            <div class="section-heading-row">
+              <div>
+                <span class="skeleton-line skeleton-line--kicker"></span>
+                <span class="skeleton-line skeleton-line--section-title"></span>
+              </div>
+            </div>
+            <div class="product-grid">
+              <div class="product-card skeleton-card">
+                <div class="product-card-cover skeleton-block"></div>
+                <div class="product-card-copy">
+                  <span class="skeleton-line skeleton-line--index"></span>
+                  <span class="skeleton-line skeleton-line--lg"></span>
+                  <span class="skeleton-line"></span>
+                  <span class="skeleton-line skeleton-line--short"></span>
+                  <div class="product-card-foot">
+                    <span class="skeleton-line skeleton-line--foot"></span>
+                    <span class="skeleton-line skeleton-line--foot-short"></span>
+                  </div>
+                </div>
+              </div>
+              <div class="product-card skeleton-card">
+                <div class="product-card-cover skeleton-block"></div>
+                <div class="product-card-copy">
+                  <span class="skeleton-line skeleton-line--index"></span>
+                  <span class="skeleton-line skeleton-line--lg"></span>
+                  <span class="skeleton-line"></span>
+                  <span class="skeleton-line skeleton-line--short"></span>
+                  <div class="product-card-foot">
+                    <span class="skeleton-line skeleton-line--foot"></span>
+                    <span class="skeleton-line skeleton-line--foot-short"></span>
+                  </div>
+                </div>
+              </div>
+              <div class="product-card skeleton-card">
+                <div class="product-card-cover skeleton-block"></div>
+                <div class="product-card-copy">
+                  <span class="skeleton-line skeleton-line--index"></span>
+                  <span class="skeleton-line skeleton-line--lg"></span>
+                  <span class="skeleton-line"></span>
+                  <span class="skeleton-line skeleton-line--short"></span>
+                  <div class="product-card-foot">
+                    <span class="skeleton-line skeleton-line--foot"></span>
+                    <span class="skeleton-line skeleton-line--foot-short"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="surface-panel redeem-tool">
+              <div class="panel-heading">
+                <span class="skeleton-block skeleton-icon-block"></span>
+                <span class="skeleton-line skeleton-line--foot"></span>
+              </div>
+              <span class="skeleton-line skeleton-line--lg"></span>
+              <span class="skeleton-block skeleton-panel-button"></span>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

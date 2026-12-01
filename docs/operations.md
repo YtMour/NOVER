@@ -144,7 +144,7 @@ docker compose up -d
 ## 7. 日志与可观测性- API 输出结构化 JSON 日志（`log/slog`），每请求一行：`request_id`、`method`、`path`、`route`、`status`、`bytes`、`duration_ms`、`ip`。
 - 每个响应带 `X-Request-Id`；错误响应同时带统一错误码。
 - `/healthz` 为进程存活，`/readyz` 为数据库就绪，`/api/v1/meta` 返回版本/提交/环境。
-- `GET /metrics` 提供 Prometheus 文本指标（请求计数、in-flight、运行时长、构建信息）；公网部署应在反向代理限制访问。
+- `GET /metrics` 提供 Prometheus 文本指标（请求计数、in-flight、运行时长、构建信息，以及 v0.10.11 的 Webhook 投递、审计导出、活跃权益、可兑换码 gauge）；公网部署应在反向代理限制访问。运营 gauge 每次抓取跨租户读 PostgreSQL，2s 超时，失败时 `nover_operational_metrics_ok 0` 且不影响 HTTP 指标。
 - 健康检查请求不写访问日志，`/metrics` 抓取不计入指标自身。
 - 当前没有告警与追踪接入；生产化前应补 Prometheus/OpenTelemetry 或托管日志告警。
 

@@ -370,6 +370,7 @@ curl -s -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login/mfa \
 | `POST` | `/webhooks/deliveries/{id}/replay` | `webhook.manage` |
 | `GET` | `/system/status` | `settings.read` |
 | `GET` | `/ops/health` | `activity.read` |
+| `GET` | `/analytics?days=7\|30\|90` | `activity.read` |
 
 审核动作：`REVIEW`、`APPROVE`、`REJECT`。重复审核已完成状态返回 `409 application_status_conflict`；审核通过激活独立租户 OWNER。
 
@@ -520,6 +521,22 @@ GET /api/v1/cp-7f3c/ops/health
 - 权限 `activity.read`；所有计数按运营会话 `tenant_id` 聚合，无跨租户数据。
 - `failed_webhooks`/`dead_webhooks`/`pending_webhooks` 来自投递表；`failed_exports`/`active_exports` 指异步审计导出（`FAILED` / `PENDING+RUNNING`）。
 - `overdue_tickets` 为 `OPEN/PENDING` 且已过 `resolve_due`；`unresponded_first` 为 `OPEN` 且未首次响应并已过 `first_response_due`。
+
+运营分析（v0.10.11）：
+
+```text
+GET /api/v1/cp-7f3c/analytics?days=30
+→ {
+  "window_days": 30, "generated_at": "...",
+  "totals": {"redemptions":5,"downloads":1,"refunds":0,"active_entitlements":3},
+  "daily": [{"date":"2026-11-02","redemptions":0,"downloads":0}, ...],
+  "top_products": [{"product_id":"...","name":"...","redemptions":3,"downloads":1}],
+  "expiring_codes": 0, "expiring_within_days": 7
+}
+```
+
+- `days` 仅接受 `7` / `30` / `90`，其他值 `400 invalid_window_days`；每日按 UTC 自然日分桶并补零。
+- 租户只来自运营会话；下载只统计 `download_events.result='STARTED'`，活跃权益为 `ACTIVE` 且未过期。
 
 ### 5.5 售后工单
 

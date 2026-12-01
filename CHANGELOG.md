@@ -2,6 +2,23 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.10.11] - 2026-12-01
+
+主题：生产可观测性与运营分析。
+
+### 新增
+
+- `/metrics` 追加运营 gauge：`nover_webhook_deliveries{status}`、`nover_audit_exports{status}`、`nover_entitlements_active`、`nover_redeem_codes_available`，跨租户聚合、无 tenant 标签；DB 查询 2s 超时，失败时输出 `nover_operational_metrics_ok 0` 且不打断 HTTP 指标。
+- 控制台新增 `GET /analytics?days=7|30|90`（`activity.read`）：窗口内兑换/下载/退款/活跃权益、每日趋势、Top 5 商品、7 天内到期可兑换码；租户只来自会话。
+- 「数据总览」新增近 30 天运营分析面板：4 个 KPI、纯 CSS 双色日柱状图、Top 商品比例条，失败时整块隐藏。
+- 用户端 `index.html` 增加首屏静态启动骨架（顶栏/hero/目录/兑换卡），深色与减少动效分支齐全，React 挂载后移除，覆盖 HTML→JS 之间空白。
+
+### 验证
+
+- `/metrics` 输出合法 Prometheus 文本，demo 数据 `nover_webhook_deliveries{status="DEAD"} 3`、`nover_audit_exports{status="DONE"} 14`、活跃权益 3、可兑换码 1。
+- `/analytics?days=30` 返回 30 天补零序列、Top 商品与 KPI；`days=14` 返回 `400 invalid_window_days`。
+- 启动骨架 1440/390 无横向溢出，挂载后 `#boot-skeleton` 消失。
+
 ## [0.10.10] - 2026-12-01
 
 主题：买家兑换闭环、商户发布向导与 Webhook 运维。

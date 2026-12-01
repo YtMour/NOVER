@@ -92,6 +92,7 @@ func (a *App) Handler() http.Handler {
 			r.With(a.requirePermission(permissionMemberManage)).Post("/members/{membershipID}/password-reset", a.createPasswordReset)
 			r.With(a.requirePermission(permissionProductRead)).Get("/products", a.listProducts)
 			r.With(a.requirePermission(permissionActivityRead)).Get("/activity", a.adminActivity)
+			r.With(a.requirePermission(permissionActivityRead)).Get("/analytics", a.adminAnalytics)
 			a.mountOperatorDownloadRoutes(r)
 			a.mountOperatorSupportRoutes(r)
 			a.mountOperatorNotificationRoutes(r)

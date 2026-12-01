@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { AlertTriangle, Archive, Ban, BarChart3, Building2, Check, Clock3, Copy, Database, Download, Eye, FileUp, GitBranch, HandCoins, HardDrive, ImagePlus, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, PackagePlus, Pause, Plus, RefreshCw, RotateCcw, Save, ScrollText, Send, ServerCog, Settings2, ShieldCheck, TicketCheck, Trash2, UserCheck, UserCog, UsersRound, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, createProduct, createProductRelease, deleteDraftAsset, deleteProductImage, issueCodes, loadActivity, loadJoinApplications, loadOperatorSession, loadPlatformSettings, loadProductAssets, loadProductImageBlob, loadProductImages, loadProductReleases, loadProducts, loadSystemStatus, operatorLogin, operatorLoginMfa, reviewJoinApplication, revokeOperatorSession, savePlatformSettings, updateCodeAction, updateProduct, updateProductReleaseStatus, updateProductStatus, uploadAsset, uploadProductImage } from '../../lib/api'
+import { loadMerchantAnalytics } from '../../lib/apiAnalytics'
 import { CommandPalette } from '../../components/CommandPalette'
 import { OpsHealthStrip } from '../../components/OpsHealthStrip'
 import { StatusMessage } from '../../components/StatusMessage'
@@ -385,7 +386,7 @@ export function AdminPage() {
       </nav>
 
       <Suspense fallback={<AdminViewSkeleton />}>
-      {view === 'overview' && <AdminOverview products={products.data?.items ?? []} summary={activity.data?.summary} loading={products.isLoading || activity.isLoading} />}
+      {view === 'overview' && <AdminOverview token={adminToken} products={products.data?.items ?? []} summary={activity.data?.summary} loading={products.isLoading || activity.isLoading} />}
 
       {view === 'products' && <><ProductPublishWizard token={adminToken} product={creatingDraft ? undefined : selectedProduct} isCreating={creatingDraft} />
 
@@ -634,7 +635,7 @@ function SystemStatusCard({ token }: { token: string }) {
   </section>
 }
 
-function AdminOverview({ products, summary, loading }: { products: Product[]; summary?: AdminActivitySummary; loading: boolean }) {
+function AdminOverview({ token, products, summary, loading }: { token: string; products: Product[]; summary?: AdminActivitySummary; loading: boolean }) {
   const activeProducts = products.filter((item) => item.status === 'ACTIVE').length
   const redeemed = summary?.redeemed_codes ?? 0
   const totalCodes = summary?.total_codes ?? 0
@@ -656,6 +657,52 @@ function AdminOverview({ products, summary, loading }: { products: Product[]; su
       <div className="product-performance-head"><span>商品</span><span>兑换码分布</span><span>已兑换</span><span>下载</span></div>
       {productRows.map((row) => <article key={row.product.id}><div><strong>{row.product.name}</strong><small>{productStatusLabel(row.product.status)}</small></div><div className="performance-bar"><i style={{ width: `${Math.max(4, row.codes / maxCodes * 100)}%` }} /><span>{row.codes}</span></div><strong>{row.redeemed}</strong><strong>{row.downloads}</strong></article>)}
       {!productRows.length && <div className="empty-state">创建商品后将在这里显示交付图谱。</div>}
+    </div>
+    <MerchantAnalyticsPanel token={token} />
+  </section>
+}
+
+// 近 30 天运营分析面板：只展示后端 /analytics 的口径，失败时整块隐藏，
+// 不影响「商品与交付总览」的加载与错误处理。
+function MerchantAnalyticsPanel({ token }: { token: string }) {
+  const analytics = useQuery({
+    queryKey: ['merchant-analytics', token, 30],
+    queryFn: () => loadMerchantAnalytics(token, 30),
+    enabled: token.length > 0,
+    retry: false,
+  })
+  if (!analytics.data) return null
+  const data = analytics.data
+  const peak = Math.max(1, ...data.daily.map((point) => Math.max(point.redemptions, point.downloads)))
+  const topPeak = Math.max(1, ...data.top_products.map((item) => Math.max(item.redemptions, item.downloads)))
+  const firstDay = data.daily[0]?.date ?? ''
+  const lastDay = data.daily[data.daily.length - 1]?.date ?? ''
+  return <section className="analytics-panel" aria-label={`近 ${data.window_days} 天运营分析`}>
+    <div className="overview-heading"><div><span className="section-kicker">MERCHANT ANALYTICS</span><h2>近 {data.window_days} 天运营分析</h2></div><span>{data.expiring_codes ? `${data.expiring_codes} 个兑换码将在 ${data.expiring_within_days} 天内到期` : `${data.expiring_within_days} 天内没有待兑换码到期`}</span></div>
+    <div className="metric-grid">
+      <article><TicketCheck size={17} aria-hidden="true" /><span>兑换数</span><strong>{data.totals.redemptions}</strong><small>窗口内完成兑换的凭证</small></article>
+      <article><Download size={17} aria-hidden="true" /><span>下载数</span><strong>{data.totals.downloads}</strong><small>窗口内开始的文件下载</small></article>
+      <article><HandCoins size={17} aria-hidden="true" /><span>退款数</span><strong>{data.totals.refunds}</strong><small>窗口内发生的退款</small></article>
+      <article><ShieldCheck size={17} aria-hidden="true" /><span>活跃权益</span><strong>{data.totals.active_entitlements}</strong><small>当前仍可交付的权益</small></article>
+    </div>
+    <div className="analytics-columns">
+      <div className="analytics-chart">
+        <div className="analytics-chart-head"><span>每日兑换 / 下载</span><span className="analytics-legend"><i className="analytics-legend-dot analytics-legend-dot--redeem" aria-hidden="true" />兑换<i className="analytics-legend-dot analytics-legend-dot--download" aria-hidden="true" />下载</span></div>
+        <div className="analytics-bars" role="img" aria-label={`近 ${data.window_days} 天每日兑换与下载`}>
+          {data.daily.map((point) => <div className="analytics-day" key={point.date} title={`${point.date} · 兑换 ${point.redemptions} · 下载 ${point.downloads}`}>
+            <i className="analytics-bar analytics-bar--redeem" style={{ height: `${Math.max(2, point.redemptions / peak * 100)}%` }} />
+            <i className="analytics-bar analytics-bar--download" style={{ height: `${Math.max(2, point.downloads / peak * 100)}%` }} />
+          </div>)}
+        </div>
+        <div className="analytics-chart-foot"><span>{firstDay}</span><span>{lastDay}</span></div>
+      </div>
+      <div className="analytics-top">
+        <div className="analytics-top-head"><span>Top 商品</span><span>兑换 / 下载</span></div>
+        {data.top_products.length ? data.top_products.map((item) => <article key={item.product_id}>
+          <div><strong>{item.name}</strong><small>兑换 {item.redemptions} · 下载 {item.downloads}</small></div>
+          <div className="analytics-top-bar"><i style={{ width: `${Math.max(4, Math.max(item.redemptions, item.downloads) / topPeak * 100)}%` }} /></div>
+        </article>) : <div className="empty-state">近 {data.window_days} 天还没有兑换或下载记录。</div>}
+      </div>
     </div>
   </section>
 }

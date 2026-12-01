@@ -111,6 +111,7 @@
 - 骨架屏（v0.4.0 已实现）：`.skeleton-block`（块）+ `.skeleton-line`（行），修饰类 `--kicker/--index/--lg/--short/--meta/--page-title/--section-title/--button/--quota`；组合 `.skeleton-card`、`.skeleton-panel`、`.skeleton-gallery-block`、`.delivery-skeleton-*`。用户端使用 `--skeleton-base`/`--skeleton-sheen` 的 `1.6s` 微光，控制台用 `.skeleton-row`/`.skeleton-bar` 的 `1.5s` 明暗；容器必须 `aria-busy="true"`，可见文案用 `.sr-only role="status"`，装饰骨架 `aria-hidden="true"`；尺寸对齐真实布局避免 CLS；`prefers-reduced-motion` 下改为静态灰块；首屏 3s 未完成需给出可感知进度，10s 失败提供重试。
 - 预取与懒加载（v0.10.7）：用户端商品卡在 hover/focus/touchstart 预取路由 chunk、详情查询与封面图；懒加载使用 `lazyWithPreload`，模块就绪后同步渲染，避免 React.lazy 在 Suspense 中多等一帧。详情查询与公开目录 `staleTime` 60s，目录切换筛选使用 `keepPreviousData` 保留旧列表。冷加载骨架切换为内容时执行 320ms 淡入上移；若内容在 View Transition 中挂载则加 `.product-detail-page--no-reveal` 跳过，避免双重动画。Markdown 图片使用 `loading="lazy"` + `decoding="async"`。
 - 控制台视图懒加载（v0.10.9）：Webhooks / 审计 / 成员 / 工单 / 下载追踪 / 账户安全拆为独立 chunk，导航 hover/focus/touchstart 预取；Suspense fallback 使用 `.admin-view-skeleton`（`SkeletonRows`），必须落在运营网格第 2 列，深链首次打开也不能闪空白。
+- 首屏启动骨架（v0.10.11）：`web/index.html` 内联 `#boot-skeleton`，覆盖 HTML→JS 空白期；顶栏 82/70px、hero、三列商品卡与兑换卡对齐真实首页；深色通过 `html[data-theme=dark]` 与 `prefers-color-scheme` 兜底，`prefers-reduced-motion` 停止 shimmer；React 挂载后由 createRoot 清空，不保留重复节点。
 
 ### Toast / 全局提示
 - v0.4.0 已实现全局 Toast：用户端 `.toast-viewport`（`role="region" aria-label="操作通知"`），控制台 `.toast-region`；条目 `.toast` + `.toast--success/--error/--info`，图标 + 标题/正文 `.toast-copy`（控制台 `.toast-message`）+ `.toast-close`（`aria-label="关闭通知"`）。
