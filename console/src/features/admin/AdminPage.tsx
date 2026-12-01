@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { AlertTriangle, Archive, Ban, BarChart3, Building2, Check, Clock3, Copy, Database, Download, Eye, FileUp, GitBranch, HandCoins, HardDrive, ImagePlus, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, PackagePlus, Pause, Plus, RefreshCw, RotateCcw, Save, ScrollText, Send, ServerCog, Settings2, ShieldCheck, TicketCheck, Trash2, UserCheck, UserCog, UsersRound, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -6,22 +6,46 @@ import { ApiError, createProduct, createProductRelease, deleteDraftAsset, delete
 import { CommandPalette } from '../../components/CommandPalette'
 import { OpsHealthStrip } from '../../components/OpsHealthStrip'
 import { StatusMessage } from '../../components/StatusMessage'
-import { SkeletonLines } from '../../components/Skeleton'
+import { SkeletonLines, SkeletonRows } from '../../components/Skeleton'
 import { useToast } from '../../components/Toast'
 import { ProductDetailView } from '../redeem/ProductDetailView'
 import type { AdminActivity, AdminActivitySummary, CodeAction, JoinApplication, OperatorLoginMfaChallenge, OperatorLoginSuccess, PlatformSettings, Product, ProductDraftInput, ProductImage, ProductRelease, ProductUpdatePolicy, SystemStatus } from '../../types'
-import { AccountView } from './AccountView'
-import { WebhooksView } from '../settings/WebhooksView'
-import { AuditView } from './AuditView'
-import { MembersAdminView } from './MembersAdminView'
-import { DownloadTraceView } from '../downloads/DownloadTraceView'
-import { SupportView } from '../support/SupportView'
+import { lazyWithPreload } from '../../lib/lazyWithPreload'
 import { NotificationBell } from '../notifications/NotificationBell'
 import { applicationStatusLabel, productStatusLabel, roleLabel } from './labels'
 import { describeError } from '../../lib/errors'
 
 const ADMIN_VIEWS = ['overview', 'products', 'codes', 'downloads', 'support', 'applications', 'members', 'settings', 'webhooks', 'account', 'audit'] as const
 type AdminView = (typeof ADMIN_VIEWS)[number]
+
+const webhooksRoute = lazyWithPreload(() => import('../settings/WebhooksView').then((module) => ({ default: module.WebhooksView })))
+const auditRoute = lazyWithPreload(() => import('./AuditView').then((module) => ({ default: module.AuditView })))
+const membersRoute = lazyWithPreload(() => import('./MembersAdminView').then((module) => ({ default: module.MembersAdminView })))
+const supportRoute = lazyWithPreload(() => import('../support/SupportView').then((module) => ({ default: module.SupportView })))
+const downloadTraceRoute = lazyWithPreload(() => import('../downloads/DownloadTraceView').then((module) => ({ default: module.DownloadTraceView })))
+const accountRoute = lazyWithPreload(() => import('./AccountView').then((module) => ({ default: module.AccountView })))
+
+const WebhooksView = webhooksRoute.Component
+const AuditView = auditRoute.Component
+const MembersAdminView = membersRoute.Component
+const SupportView = supportRoute.Component
+const DownloadTraceView = downloadTraceRoute.Component
+const AccountView = accountRoute.Component
+
+const VIEW_PRELOADERS: Partial<Record<AdminView, () => void>> = {
+  webhooks: webhooksRoute.preload,
+  audit: auditRoute.preload,
+  members: membersRoute.preload,
+  support: supportRoute.preload,
+  downloads: downloadTraceRoute.preload,
+  account: accountRoute.preload,
+}
+
+function viewPreloadProps(view: AdminView) {
+  const preload = VIEW_PRELOADERS[view]
+  if (!preload) return {}
+  return { onPointerEnter: preload, onFocus: preload, onTouchStart: preload }
+}
 
 type ViewTransitionDocument = Document & {
   startViewTransition?: (callback: () => void) => { finished: Promise<void> }
@@ -347,19 +371,20 @@ export function AdminPage() {
         <button className={view === 'overview' ? 'is-active' : ''} aria-current={view === 'overview' ? 'page' : undefined} onClick={() => navigateView('overview')}><LayoutDashboard size={16} aria-hidden="true" />数据总览</button>
         {hasPermission('product.write') && <button className={view === 'products' ? 'is-active' : ''} aria-current={view === 'products' ? 'page' : undefined} onClick={() => navigateView('products')}><PackagePlus size={16} aria-hidden="true" />商品创建</button>}
         {hasPermission('code.issue') && <button className={view === 'codes' ? 'is-active' : ''} aria-current={view === 'codes' ? 'page' : undefined} onClick={() => navigateView('codes')}><TicketCheck size={16} aria-hidden="true" />兑换码管理</button>}
-        {hasPermission('activity.read') && <button className={view === 'downloads' ? 'is-active' : ''} aria-current={view === 'downloads' ? 'page' : undefined} onClick={() => navigateView('downloads')}><Download size={16} aria-hidden="true" />下载追踪</button>}
-        {hasPermission('support.read') && <button className={view === 'support' ? 'is-active' : ''} aria-current={view === 'support' ? 'page' : undefined} onClick={() => navigateView('support')}><LifeBuoy size={16} aria-hidden="true" />售后工单</button>}
+        {hasPermission('activity.read') && <button className={view === 'downloads' ? 'is-active' : ''} aria-current={view === 'downloads' ? 'page' : undefined} {...viewPreloadProps('downloads')} onClick={() => navigateView('downloads')}><Download size={16} aria-hidden="true" />下载追踪</button>}
+        {hasPermission('support.read') && <button className={view === 'support' ? 'is-active' : ''} aria-current={view === 'support' ? 'page' : undefined} {...viewPreloadProps('support')} onClick={() => navigateView('support')}><LifeBuoy size={16} aria-hidden="true" />售后工单</button>}
         <span className="admin-nav-label">组织</span>
         {hasPermission('application.read') && <button className={view === 'applications' ? 'is-active' : ''} aria-current={view === 'applications' ? 'page' : undefined} onClick={() => navigateView('applications')}><UsersRound size={16} aria-hidden="true" />成员申请</button>}
-        {hasPermission('member.read') && <button className={view === 'members' ? 'is-active' : ''} aria-current={view === 'members' ? 'page' : undefined} onClick={() => navigateView('members')}><ShieldCheck size={16} aria-hidden="true" />成员与权限</button>}
+        {hasPermission('member.read') && <button className={view === 'members' ? 'is-active' : ''} aria-current={view === 'members' ? 'page' : undefined} {...viewPreloadProps('members')} onClick={() => navigateView('members')}><ShieldCheck size={16} aria-hidden="true" />成员与权限</button>}
         <span className="admin-nav-label">系统</span>
         {hasPermission('settings.read') && <button className={view === 'settings' ? 'is-active' : ''} aria-current={view === 'settings' ? 'page' : undefined} onClick={() => navigateView('settings')}><Settings2 size={16} aria-hidden="true" />部署设置</button>}
-        {hasPermission('webhook.read') && <button className={view === 'webhooks' ? 'is-active' : ''} aria-current={view === 'webhooks' ? 'page' : undefined} onClick={() => navigateView('webhooks')}><Send size={16} aria-hidden="true" />出站 Webhook</button>}
-        {hasPermission('audit.read') && <button className={view === 'audit' ? 'is-active' : ''} aria-current={view === 'audit' ? 'page' : undefined} onClick={() => navigateView('audit')}><ScrollText size={16} aria-hidden="true" />审计日志</button>}
-        <button className={view === 'account' ? 'is-active' : ''} aria-current={view === 'account' ? 'page' : undefined} onClick={() => navigateView('account')}><UserCog size={16} aria-hidden="true" />账户与安全</button>
+        {hasPermission('webhook.read') && <button className={view === 'webhooks' ? 'is-active' : ''} aria-current={view === 'webhooks' ? 'page' : undefined} {...viewPreloadProps('webhooks')} onClick={() => navigateView('webhooks')}><Send size={16} aria-hidden="true" />出站 Webhook</button>}
+        {hasPermission('audit.read') && <button className={view === 'audit' ? 'is-active' : ''} aria-current={view === 'audit' ? 'page' : undefined} {...viewPreloadProps('audit')} onClick={() => navigateView('audit')}><ScrollText size={16} aria-hidden="true" />审计日志</button>}
+        <button className={view === 'account' ? 'is-active' : ''} aria-current={view === 'account' ? 'page' : undefined} {...viewPreloadProps('account')} onClick={() => navigateView('account')}><UserCog size={16} aria-hidden="true" />账户与安全</button>
         <div className="admin-nav-context"><Building2 size={15} aria-hidden="true" /><div><strong>身份与 RBAC 已启用</strong><span>商品与交付按当前空间隔离</span></div></div>
       </nav>
 
+      <Suspense fallback={<AdminViewSkeleton />}>
       {view === 'overview' && <AdminOverview products={products.data?.items ?? []} summary={activity.data?.summary} loading={products.isLoading || activity.isLoading} />}
 
       {view === 'products' && <><section className="product-studio">
@@ -439,8 +464,16 @@ export function AdminPage() {
       {view === 'webhooks' && (hasPermission('webhook.read') ? <WebhooksView token={adminToken} canManage={hasPermission('webhook.manage')} initialEndpointId={focusId} /> : <PermissionNotice title="出站 Webhook" description="当前角色没有 Webhook 权限（webhook.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
       {view === 'account' && <AccountView token={adminToken} />}
       {view === 'audit' && (hasPermission('audit.read') ? <AuditView token={adminToken} initialResourceId={focusId} /> : <PermissionNotice title="审计日志" description="当前角色没有审计日志权限（audit.read）。请联系空间所有者或管理员分配权限后再查看。" />)}
+      </Suspense>
     </section>
   )
+}
+
+function AdminViewSkeleton() {
+  return <section className="admin-view-skeleton" aria-busy="true">
+    <span className="sr-only" role="status">正在打开运营视图…</span>
+    <SkeletonRows rows={6} columns={4} label="正在打开运营视图…" />
+  </section>
 }
 
 function ApplicationsView({ token, canReview }: { token: string; canReview: boolean }) {

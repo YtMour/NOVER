@@ -6413,3 +6413,16 @@ html.theme-transitioning *::after {
     animation: none !important;
   }
 }
+/* v0.11.0: 运营视图懒加载占位 */
+.admin-page > .admin-view-skeleton {
+  grid-column: 2;
+  min-width: 0;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--white);
+}
+
+.admin-view-skeleton .skeleton-block {
+  width: 100%;
+}

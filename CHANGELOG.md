@@ -2,6 +2,23 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.10.9] - 2026-12-01
+
+主题：控制台视图级懒加载。
+
+### 新增
+
+- 控制台把 Webhooks、审计、成员、工单、下载追踪、账户安全六个视图拆成独立 chunk，`AdminPage` 从 339KB 降到 267KB（gzip 82.8KB），六个视图 chunk 为 5.6–17.3KB。
+- 左侧导航在鼠标悬停、键盘聚焦、触摸开始时预取对应视图模块；预热后点击直接渲染，不再经过 Suspense 骨架。
+- 视图懒加载统一 `Suspense` 边界，fallback 使用 `AdminViewSkeleton`（`SkeletonRows`），放在运营网格第 2 列，深链首次打开时不再闪空白。
+- 控制台复用 `lazyWithPreload`：模块就绪后同步渲染，避免 React.lazy 的二次 Suspense。
+
+### 验证
+
+- 预热前 Webhooks chunk 资源 0 条；pointerover 后 1 条；点击后 hash 切到 `#webhooks`，骨架不出现。
+- 深链 `#members` 首次打开：`AdminViewSkeleton` 位于内容列（x=256，宽 1160），无横向溢出，加载后正常显示。
+- 控制台视图切换仍走 View Transition（`nover-console` 快照），类名检查 317/372 通过。
+
 ## [0.10.8] - 2026-12-01
 
 ### 修复
