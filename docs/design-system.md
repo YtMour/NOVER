@@ -121,6 +121,7 @@
 
 ### 导航与移动端
 - `.topbar`（用户端 76px）/`.console-topbar`（控制台 64px）sticky + 毛玻璃 `--topbar-bg`；导航项 13px，当前项用 2px 墨黑下划线 + `aria-current="page"`。
+- 二级返回入口 `.back-link`：44px 高、13px 字、边框 + 底色 + 阴影，图标 16px，悬停箭头左移；编辑预览中的同名入口保留同样的视觉但不可点击。
 - 首个可聚焦元素是 `.skip-link`（跳到主内容）；`main` 有 id 与 landmark；≤760px 用汉堡菜单，展开后焦点限制在菜单内并支持 `Esc`；控制台 ≤1050px 侧栏折叠为顶部导航。
 - 移动端底部固定操作栏高度含安全区（`env(safe-area-inset-bottom)`）；关键操作不被键盘或弹层遮挡。
 

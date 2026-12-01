@@ -1101,16 +1101,67 @@ p {
 }
 
 .back-link {
-    color: #68757c;
+    color: var(--ink);
+    background: var(--white);
+    border: 1px solid var(--line);
+    border-radius: 7px;
     align-items: center;
-    gap: 7px;
-    font-size: 11px;
+    gap: 9px;
+    min-height: 44px;
+    margin: 0 0 14px;
+    padding: 0 15px 0 13px;
+    font-size: 13px;
+    font-weight: 560;
+    line-height: 1;
     text-decoration: none;
+    box-shadow: 0 1px 2px var(--shadow-color);
+    transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
     display: inline-flex
 }
 
+.back-link svg {
+    color: var(--muted);
+    flex: none;
+    transition: color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard)
+}
+
 .back-link:hover {
-    color: var(--ink)
+    color: var(--ink);
+    background: var(--surface-muted);
+    border-color: var(--border-strong);
+    box-shadow: 0 6px 16px var(--shadow-color);
+    transform: translateY(-1px)
+}
+
+.back-link:hover svg {
+    color: var(--ink);
+    transform: translateX(-3px)
+}
+
+.back-link:active {
+    box-shadow: 0 1px 3px var(--shadow-color);
+    transform: translateY(0) scale(.985)
+}
+
+.back-link:focus-visible {
+    outline: 2px solid #35587a;
+    outline-offset: 2px
+}
+
+span.back-link {
+    cursor: default
+}
+
+span.back-link:hover {
+    background: var(--white);
+    border-color: var(--line);
+    box-shadow: 0 1px 2px var(--shadow-color);
+    transform: none
+}
+
+span.back-link:hover svg {
+    color: var(--muted);
+    transform: none
 }
 
 .product-detail-layout {
