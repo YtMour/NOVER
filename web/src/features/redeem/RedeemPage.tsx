@@ -20,7 +20,10 @@ export function RedeemPage() {
     onSuccess: ({ access_token }) => {
       sessionStorage.setItem('nover.deliveryToken', access_token)
       notify({ kind: 'success', message: '兑换成功，正在打开你的交付空间。' })
-      runViewTransition(() => navigate('/delivery'))
+      runViewTransition(() => {
+    navigate('/delivery')
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+  })
     },
     onError: (error: Error) => {
       // 网络异常是瞬时状态：走 toast（role=alert），表单内不再重复同一条 StatusMessage。

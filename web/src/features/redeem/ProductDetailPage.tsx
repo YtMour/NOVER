@@ -26,7 +26,10 @@ export function ProductDetailPage() {
   const catalogTo = spaceSlug ? `/spaces/${spaceSlug}` : '/'
 
   if (detail.isLoading) return <ProductDetailSkeleton />
-  if (detail.isError && !isProductNotFound(detail.error)) return <section className="product-detail-state surface-panel"><StatusMessage kind="info">商品详情暂时没有响应，请稍后重试。</StatusMessage><button className="button button-secondary" onClick={() => runViewTransition(() => navigate(catalogTo))}>返回首页</button></section>
+  if (detail.isError && !isProductNotFound(detail.error)) return <section className="product-detail-state surface-panel"><StatusMessage kind="info">商品详情暂时没有响应，请稍后重试。</StatusMessage><button className="button button-secondary" onClick={() => runViewTransition(() => {
+    navigate(catalogTo)
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+  })}>返回首页</button></section>
   if (!detail.data) return <section className="product-detail-state surface-panel"><div className="section-kicker">PRODUCT NOT FOUND</div><h1 className="page-title">商品暂时不可用</h1><p>这个商品可能已经下架，或者链接已经过期。</p><button className="button button-secondary" onClick={() => runViewTransition(() => navigate(spaceSlug ? `/spaces/${spaceSlug}#catalog` : '/#catalog'))}><ArrowLeft size={16} />返回商品目录</button></section>
 
   return <ProductDetailView product={detail.data} backTo={spaceSlug ? `/spaces/${spaceSlug}#catalog` : '/#catalog'} redeemTo={spaceSlug ? `/spaces/${spaceSlug}#redeem` : '/#redeem'} />

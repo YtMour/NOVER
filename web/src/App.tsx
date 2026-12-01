@@ -1,5 +1,5 @@
-import { Suspense, useEffect } from 'react'
-import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Suspense, useEffect, useRef } from 'react'
+import { NavLink, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { UserPlus } from 'lucide-react'
 import { BrandMark } from './components/BrandMark'
@@ -24,6 +24,8 @@ function displayVersion(version?: string) {
 function Shell() {
   const navigate = useNavigate()
   const location = useLocation()
+  const navigationType = useNavigationType()
+  const scrollPositions = useRef(new Map<string, number>())
   const health = useQuery({ queryKey: ['service-health'], queryFn: loadServiceHealth, refetchInterval: 30_000, retry: false })
   // 版本信息只做展示增强：请求失败或字段缺失时页脚保持原样，绝不阻塞页面。
   const meta = useQuery({ queryKey: ['meta'], queryFn: loadMeta, retry: false, staleTime: 5 * 60_000 })
@@ -34,6 +36,32 @@ function Shell() {
   useEffect(() => {
     if (deliveryToken && currentPath === '/') navigate('/delivery', { replace: true })
   }, [currentPath, deliveryToken, navigate])
+
+  useEffect(() => {
+    const key = location.key
+    const savePosition = () => scrollPositions.current.set(key, window.scrollY)
+    window.addEventListener('scroll', savePosition, { passive: true })
+    return () => window.removeEventListener('scroll', savePosition)
+  }, [location.key])
+
+  useEffect(() => {
+    if (navigationType === 'POP') {
+      const saved = scrollPositions.current.get(location.key)
+      if (saved !== undefined) requestAnimationFrame(() => window.scrollTo({ top: saved, left: 0, behavior: 'auto' }))
+      return
+    }
+    if (location.hash) {
+      const id = location.hash.slice(1)
+      const reveal = (attempt = 8) => {
+        const target = document.getElementById(id)
+        if (target) target.scrollIntoView({ block: 'start' })
+        else if (attempt > 0) window.setTimeout(() => reveal(attempt - 1), 50)
+      }
+      requestAnimationFrame(() => reveal())
+      return
+    }
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+  }, [location.key, location.hash, navigationType])
 
   useEffect(() => {
     // Capture internal link clicks before React Router handles them, so route changes
@@ -50,7 +78,10 @@ function Shell() {
       if (url.origin !== window.location.origin || url.pathname.startsWith('/api/')) return
       if (url.pathname === location.pathname && url.search === location.search) return
       event.preventDefault()
-      runViewTransition(() => navigate(url.pathname + url.search + url.hash))
+      runViewTransition(() => {
+        navigate(url.pathname + url.search + url.hash)
+        if (!url.hash) window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+      })
     }
     document.addEventListener('click', handleClick, true)
     return () => document.removeEventListener('click', handleClick, true)
