@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CornerDownLeft, LifeBuoy, PackagePlus, Search, Send, Sparkles, X } from 'lucide-react'
-import { loadProducts } from '../lib/api'
+import { createPortal } from 'react-dom'
+import { CornerDownLeft, LifeBuoy, PackagePlus, Search, Send, Sparkles, TicketCheck, X } from 'lucide-react'
+import { loadActivity, loadProducts } from '../lib/api'
 import { loadSupportTickets, type SupportTicket } from '../lib/apiSupport'
 import { loadWebhookEndpoints, type WebhookEndpoint } from '../lib/apiWebhooks'
-import type { Product } from '../types'
+import type { AdminActivity, Product } from '../types'
 
 // 全局命令面板（v0.10.0）：⌘/Ctrl+K 打开，搜索商品、工单、Webhook 端点与页面。
 // 数据按需拉取，每类最多展示 5 条；选中后用 hash 深链跳转，刷新仍可定位。
@@ -38,8 +39,9 @@ export function CommandPalette({ token, can, onNavigate }: { token: string; can:
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState(0)
   const [loading, setLoading] = useState(false)
-  const [items, setItems] = useState<{ products: Product[]; tickets: SupportTicket[]; webhooks: WebhookEndpoint[] }>({ products: [], tickets: [], webhooks: [] })
+  const [items, setItems] = useState<{ products: Product[]; tickets: SupportTicket[]; webhooks: WebhookEndpoint[]; codes: AdminActivity[] }>({ products: [], tickets: [], webhooks: [], codes: [] })
   const inputRef = useRef<HTMLInputElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -47,7 +49,12 @@ export function CommandPalette({ token, can, onNavigate }: { token: string; can:
         event.preventDefault()
         setOpen((current) => !current)
       }
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key === 'Escape') {
+        setOpen((current) => {
+          if (current) triggerRef.current?.focus()
+          return false
+        })
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -65,12 +72,14 @@ export function CommandPalette({ token, can, onNavigate }: { token: string; can:
       can('product.read') ? loadProducts(token) : Promise.resolve({ items: [] as Product[] }),
       can('support.read') ? loadSupportTickets(token, { limit: 50 }) : Promise.resolve({ items: [] as SupportTicket[] }),
       can('webhook.read') ? loadWebhookEndpoints(token) : Promise.resolve({ items: [] as WebhookEndpoint[] }),
-    ]).then(([products, tickets, webhooks]) => {
+      can('activity.read') ? loadActivity(token) : Promise.resolve({ items: [] as AdminActivity[] }),
+    ]).then(([products, tickets, webhooks, activity]) => {
       if (cancelled) return
       setItems({
         products: products.status === 'fulfilled' ? products.value.items : [],
         tickets: tickets.status === 'fulfilled' ? tickets.value.items : [],
         webhooks: webhooks.status === 'fulfilled' ? webhooks.value.items : [],
+        codes: activity.status === 'fulfilled' ? activity.value.items : [],
       })
       setLoading(false)
     })
@@ -101,6 +110,12 @@ export function CommandPalette({ token, can, onNavigate }: { token: string; can:
       .map((item) => ({ key: `webhook:${item.id}`, group: 'Webhook', label: item.name, hint: item.url, action: () => onNavigate('webhooks', item.id) }))
     if (webhooks.length) groups.push(webhooks)
 
+    const codes = items.codes
+      .filter((item) => match(item.code_id, item.code_suffix, item.product_name, item.external_order_ref))
+      .slice(0, GROUP_LIMIT)
+      .map((item) => ({ key: `code:${item.code_id}`, group: '兑换码', label: `${item.product_name} ···${item.code_suffix}`, hint: `${item.code_status} · ${item.code_id.slice(0, 8)}…`, action: () => onNavigate('codes', item.code_id) }))
+    if (codes.length) groups.push(codes)
+
     const pages = PAGES
       .filter((page) => !page.permission || can(page.permission))
       .filter((page) => match(page.label, page.view))
@@ -115,10 +130,15 @@ export function CommandPalette({ token, can, onNavigate }: { token: string; can:
     setCursor(0)
   }, [query])
 
+  function close() {
+    setOpen(false)
+    triggerRef.current?.focus()
+  }
+
   function choose(item: PaletteItem | undefined) {
     if (!item) return
     item.action()
-    setOpen(false)
+    close()
   }
 
   function move(delta: number) {
@@ -134,13 +154,13 @@ export function CommandPalette({ token, can, onNavigate }: { token: string; can:
 
   return (
     <>
-      <button type="button" className="command-trigger" onClick={() => setOpen(true)} title="搜索与跳转（Ctrl/Cmd + K）" aria-label="打开命令面板">
+      <button ref={triggerRef} type="button" className="command-trigger" onClick={() => setOpen(true)} title="搜索与跳转（Ctrl/Cmd + K）" aria-label="打开命令面板" aria-haspopup="dialog" aria-expanded={open}>
         <Search size={15} aria-hidden="true" />
         <span>搜索</span>
         <kbd>⌘K</kbd>
       </button>
-      {open && (
-        <div className="command-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false) }}>
+      {open && createPortal(
+        <div className="command-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close() }}>
           <div className="command-dialog" role="dialog" aria-modal="true" aria-label="命令面板">
             <div className="command-input-row">
               <Search size={17} aria-hidden="true" />
@@ -154,7 +174,7 @@ export function CommandPalette({ token, can, onNavigate }: { token: string; can:
                 aria-controls="command-results"
                 aria-activedescendant={results[cursor] ? `command-${results[cursor].key}` : undefined}
               />
-              <button type="button" className="icon-button" onClick={() => setOpen(false)} aria-label="关闭命令面板"><X size={16} /></button>
+              <button type="button" className="icon-button" onClick={close} aria-label="关闭命令面板"><X size={16} /></button>
             </div>
             <div className="command-results" id="command-results" role="listbox" aria-label="搜索结果">
               {loading && <p className="command-empty">正在读取数据…</p>}
@@ -170,7 +190,7 @@ export function CommandPalette({ token, can, onNavigate }: { token: string; can:
                   onMouseEnter={() => setCursor(index)}
                   onClick={() => choose(item)}
                 >
-                  <span className="command-icon" aria-hidden="true">{item.group === '商品' ? <PackagePlus size={15} /> : item.group === '工单' ? <LifeBuoy size={15} /> : item.group === 'Webhook' ? <Send size={15} /> : <CornerDownLeft size={15} />}</span>
+                  <span className="command-icon" aria-hidden="true">{item.group === '商品' ? <PackagePlus size={15} /> : item.group === '工单' ? <LifeBuoy size={15} /> : item.group === 'Webhook' ? <Send size={15} /> : item.group === '兑换码' ? <TicketCheck size={15} /> : <CornerDownLeft size={15} />}</span>
                   <span className="command-label"><strong>{item.label}</strong><small>{item.hint}</small></span>
                   <span className="command-group">{item.group}</span>
                 </button>
@@ -178,7 +198,8 @@ export function CommandPalette({ token, can, onNavigate }: { token: string; can:
             </div>
             <div className="command-footer"><span>↑↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span></div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   )

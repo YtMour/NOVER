@@ -109,6 +109,9 @@ export function AdminPage() {
   }
 
   const selectedProduct = products.data?.items.find((item) => item.id === selectedId)
+  const codesFocus = view === 'codes' ? focusId : ''
+  const activityItems = activity.data?.items ?? []
+  const focusedActivity = codesFocus ? activityItems.filter((item) => item.code_id === codesFocus) : activityItems
 
   const loginMutation = useMutation({
     mutationFn: () => operatorLogin(username, password),
@@ -377,12 +380,13 @@ export function AdminPage() {
         </section>
       <section className="activity-section code-activity-section">
         <div className="admin-section-heading"><div className="tool-icon"><TicketCheck size={18} /></div><div><span className="section-kicker">RECENT DELIVERIES</span><h2>兑换与下载记录</h2></div><button className="text-icon-button activity-refresh" title="刷新记录" onClick={() => void reloadActivity()}><RefreshCw size={14} />刷新</button></div>
+        {codesFocus && <div className="activity-focus-chip"><span>仅看兑换码 <code>{codesFocus}</code></span><button type="button" onClick={() => navigateView('codes')}>清除筛选</button></div>}
         {activity.isError && <StatusMessage>{activity.error.message}</StatusMessage>}
-        {activity.isLoading ? <div className="empty-state">正在读取记录…</div> : activity.data?.items.length ? (
+        {activity.isLoading ? <div className="empty-state">正在读取记录…</div> : focusedActivity.length ? (
           <div className="activity-list">
-            {activity.data.items.map((item) => <ActivityRow key={item.code_id} item={item} token={adminToken} canManage={hasPermission('code.manage')} onChanged={async (message) => { toast.success(message); await reloadActivity() }} onError={handleError} />)}
+            {focusedActivity.map((item) => <ActivityRow key={item.code_id} item={item} token={adminToken} canManage={hasPermission('code.manage')} onChanged={async (message) => { toast.success(message); await reloadActivity() }} onError={handleError} />)}
           </div>
-        ) : <div className="empty-state">签发兑换码后，记录会显示在这里。</div>}
+        ) : <div className="empty-state">{codesFocus ? '没有找到该兑换码的记录；可能已超出最近记录范围。' : '签发兑换码后，记录会显示在这里。'}</div>}
       </section></div>}
       {view === 'applications' && <ApplicationsView token={adminToken} canReview={hasPermission('application.review')} />}
       {view === 'downloads' && (hasPermission('activity.read') ? <DownloadTraceView token={adminToken} /> : <PermissionNotice title="下载追踪" description="当前角色没有活动读取权限（activity.read）。请联系空间所有者或管理员分配权限后再查看。" />)}

@@ -191,8 +191,8 @@ export function AuditView({ token, initialResourceId = '' }: { token: string; in
             <div className="audit-history-row" key={item.id}>
               <span>{new Date(item.created_at).toLocaleString()}</span>
               <span>{item.result ? item.result.format.toUpperCase() : '—'}</span>
-              <span>{jobStatusLabel[item.status]}{item.attempts > 1 ? ` · 第 ${item.attempts} 次` : ''}</span>
-              <span>{item.result ? `${item.result.rows} 行 · ${formatBytes(item.result.size_bytes)}` : item.last_error ?? '—'}</span>
+              <span>{item.status === 'FAILED' && item.last_error === 'cancelled by operator' ? '已取消' : jobStatusLabel[item.status]}{item.attempts > 1 ? ` · 第 ${item.attempts} 次` : ''}</span>
+              <span>{item.result ? `${item.result.rows} 行 · ${formatBytes(item.result.size_bytes)}` : item.last_error === 'cancelled by operator' ? '操作者已取消' : item.last_error ?? '—'}</span>
               <span>{item.status === 'DONE' && item.result?.download_url
                 ? <button className="button button-secondary" type="button" onClick={() => void downloadRecentJob(item)}><Download size={14} />下载</button>
                 : item.status === 'PENDING'
