@@ -32,10 +32,12 @@ function Shell() {
   const version = displayVersion(meta.data?.version)
   const deliveryToken = sessionStorage.getItem('nover.deliveryToken') ?? ''
   const currentPath = location.pathname
+  const hasIncomingCode = new URLSearchParams(location.search).has('code')
 
   useEffect(() => {
-    if (deliveryToken && currentPath === '/') navigate('/delivery', { replace: true })
-  }, [currentPath, deliveryToken, navigate])
+    // 已打开交付页的买家仍可能点新的兑换链接：带 code 时不要自动跳回旧交付。
+    if (deliveryToken && currentPath === '/' && !hasIncomingCode) navigate('/delivery', { replace: true })
+  }, [currentPath, deliveryToken, hasIncomingCode, navigate])
 
   useEffect(() => {
     const key = location.key

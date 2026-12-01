@@ -1,7 +1,8 @@
-import { useEffect } from 'react'
-import { ArrowDownToLine, Clipboard, FileArchive, FileCode2, FileText, GitBranch, LogOut, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ArrowDownToLine, CheckCircle2, Clipboard, FileArchive, FileCode2, FileText, GitBranch, LogOut, RefreshCw, ShieldCheck, Sparkles, X } from 'lucide-react'
 import anime from 'animejs'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { createDownloadTicket, loadDelivery } from '../../lib/api'
 import { StatusMessage } from '../../components/StatusMessage'
 import { DeliverySkeleton } from '../../components/Skeleton'
@@ -13,6 +14,9 @@ import { SupportPanel } from '../support/SupportPanel'
 import type { Asset } from '../../types'
 
 const DAY_MS = 86_400_000
+
+/** RedeemPage 兑换成功后通过 navigate state 传过来的兑换结果（只在一次跳转内有效）。 */
+type RedeemNavigationState = { redeemed?: boolean; product_id?: string }
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
@@ -51,6 +55,14 @@ function formatAccess(validUntil: string) {
 export function DeliveryPage({ token, onLogout }: { token: string; onLogout: () => void }) {
   const delivery = useQuery({ queryKey: ['delivery', token], queryFn: () => loadDelivery(token) })
   const { notify } = useToast()
+  const queryClient = useQueryClient()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const redeemState = location.state as RedeemNavigationState | null
+  const redeemedFlag = Boolean(redeemState?.redeemed)
+  // 兑换成功横幅只在「刚刚兑换跳转过来」的那一次渲染里出现，刷新或返回都不再重复。
+  const [showRedeemBanner, setShowRedeemBanner] = useState(redeemedFlag)
+  const [redeemProductID] = useState(() => redeemState?.product_id)
   const downloadMutation = useMutation({
     mutationFn: (assetId: string) => createDownloadTicket(token, assetId),
     onSuccess: ({ url }) => {
@@ -58,12 +70,20 @@ export function DeliveryPage({ token, onLogout }: { token: string; onLogout: () 
       // Ticket creation consumes one download credit, so refresh the quota when
       // the page stays open for an attachment download.
       void delivery.refetch()
+      // 下载事件由服务端记录：让「下载记录」区块重新拉取，追踪码立刻可见。
+      void queryClient.invalidateQueries({ queryKey: ['download-history', token] })
     },
     onError: (error: Error) => {
       // 下载失败属于瞬时反馈：用 toast 的 role=alert 告知，不再和页面内 StatusMessage 重复。
       notify({ kind: 'error', title: '下载未能开始', message: error.message })
     },
   })
+
+  // 消费掉路由 state：横幅一旦置位就不再依赖它，历史记录里也不留兑换标记。
+  useEffect(() => {
+    if (!redeemedFlag) return
+    navigate(location.pathname, { replace: true, state: null })
+  }, [location.pathname, navigate, redeemedFlag])
 
   useEffect(() => {
     if (delivery.data && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -102,6 +122,16 @@ export function DeliveryPage({ token, onLogout }: { token: string; onLogout: () 
 
   return (
     <section className="delivery-page">
+      {showRedeemBanner && (
+        <div className="redeem-success-banner" role="status" data-product-id={redeemProductID}>
+          <span className="redeem-success-icon" aria-hidden="true"><CheckCircle2 size={18} /></span>
+          <div className="redeem-success-copy">
+            <strong>兑换成功</strong>
+            <p>兑换码已核验，产品已进入你的交付空间。下一步：在下方文件列表点「下载」生成短时链接，或到底部的「下载记录」核对追踪码。</p>
+          </div>
+          <button className="icon-button redeem-success-dismiss" type="button" title="关闭兑换成功提示" aria-label="关闭兑换成功提示" onClick={() => setShowRedeemBanner(false)}><X size={16} aria-hidden="true" /></button>
+        </div>
+      )}
       <div className="delivery-title-row">
         <div>
           <div className="eyebrow"><span className="eyebrow-line" /> DELIVERY SPACE</div>

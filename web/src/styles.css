@@ -4751,3 +4751,66 @@ html.theme-transitioning *::after {
     animation: none;
   }
 }
+/* v0.11.0 A 线：兑换成功后的交付页一次性横幅（买家兑换闭环） */
+.redeem-success-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 0 0 24px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--green);
+  border-radius: 6px;
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+
+.redeem-success-icon {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.redeem-success-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.redeem-success-copy strong {
+  font-size: 14px;
+  font-weight: 620;
+  letter-spacing: .01em;
+}
+
+.redeem-success-copy p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.icon-button.redeem-success-dismiss {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  margin-left: auto;
+}
+
+@media (max-width: 760px) {
+  .redeem-success-banner {
+    gap: 10px;
+    margin-bottom: 18px;
+    padding: 12px 13px;
+  }
+
+  .redeem-success-copy p {
+    font-size: 12.5px;
+  }
+}

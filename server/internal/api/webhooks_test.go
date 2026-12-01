@@ -2,9 +2,15 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func TestValidWebhookURL(t *testing.T) {
@@ -140,6 +146,209 @@ func TestWebhookIPAllowed(t *testing.T) {
 		if got := webhookIPAllowed(net.ParseIP(tc.ip), tc.environment); got != tc.want {
 			t.Errorf("webhookIPAllowed(%s, %s) = %v want %v", tc.ip, tc.environment, got, tc.want)
 		}
+	}
+}
+
+func TestWebhookBulkReplayInputStatuses(t *testing.T) {
+	cases := []struct {
+		name       string
+		input      webhookBulkReplayInput
+		wantOK     bool
+		wantStates []string
+		wantTarget string
+	}{
+		{"empty means failed and dead", webhookBulkReplayInput{EndpointID: " e1 ", Status: ""}, true, []string{"FAILED", "DEAD"}, "e1"},
+		{"failed only", webhookBulkReplayInput{Status: " failed "}, true, []string{"FAILED"}, ""},
+		{"dead only", webhookBulkReplayInput{Status: "DEAD"}, true, []string{"DEAD"}, ""},
+		{"pending rejected", webhookBulkReplayInput{Status: "PENDING"}, false, nil, ""},
+		{"delivered rejected", webhookBulkReplayInput{Status: "DELIVERED"}, false, nil, ""},
+		{"unknown rejected", webhookBulkReplayInput{Status: "SUCCEEDED"}, false, nil, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input := tc.input
+			input.normalize()
+			states, ok := input.statuses()
+			if ok != tc.wantOK {
+				t.Fatalf("statuses(%q) ok = %v want %v", tc.input.Status, ok, tc.wantOK)
+			}
+			if !tc.wantOK {
+				if states != nil {
+					t.Fatalf("rejected input produced states %v", states)
+				}
+				return
+			}
+			if len(states) != len(tc.wantStates) {
+				t.Fatalf("states = %v want %v", states, tc.wantStates)
+			}
+			for i := range states {
+				if states[i] != tc.wantStates[i] {
+					t.Fatalf("states = %v want %v", states, tc.wantStates)
+				}
+				// The bulk UPDATE must never be handed a state outside the two
+				// replayable ones.
+				if states[i] != "FAILED" && states[i] != "DEAD" {
+					t.Fatalf("bulk replay targeted non-replayable status %q", states[i])
+				}
+			}
+			if input.EndpointID != tc.wantTarget {
+				t.Fatalf("endpoint id = %q want %q", input.EndpointID, tc.wantTarget)
+			}
+		})
+	}
+}
+
+func TestWebhookSuccessRate(t *testing.T) {
+	cases := []struct {
+		delivered int
+		total     int
+		want      float64
+	}{
+		{0, 0, 0},
+		{0, 5, 0},
+		{5, 5, 100},
+		{3, 4, 75},
+		{1, 3, 33.33},
+		{2, 3, 66.67},
+		{4, 7, 57.14},
+	}
+	for _, tc := range cases {
+		if got := webhookSuccessRate(tc.delivered, tc.total); got != tc.want {
+			t.Errorf("webhookSuccessRate(%d,%d) = %v want %v", tc.delivered, tc.total, got, tc.want)
+		}
+	}
+}
+
+// TestWebhookStatsPayloadShape pins the JSON contract the console parses: the
+// window plus one entry per endpoint with the counters the strip renders.
+func TestWebhookStatsPayloadShape(t *testing.T) {
+	payload, err := json.Marshal(webhookEndpointStat{
+		EndpointID: "e1", Name: "billing", URL: "https://hooks.example.com/x", Enabled: true,
+		Total: 4, Delivered: 3, Failed: 1, Dead: 0, Pending: 0, SuccessRate: webhookSuccessRate(3, 4),
+	})
+	if err != nil {
+		t.Fatalf("encode stat: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("decode stat: %v", err)
+	}
+	for _, key := range []string{"endpoint_id", "name", "url", "enabled", "total", "delivered", "failed", "dead", "pending", "success_rate"} {
+		if _, ok := decoded[key]; !ok {
+			t.Fatalf("stat payload is missing %q: %s", key, payload)
+		}
+	}
+	if decoded["success_rate"] != float64(75) {
+		t.Fatalf("success_rate = %v want 75", decoded["success_rate"])
+	}
+	if webhookStatsWindowHours != 24 || webhookStatsWindow != "24 hours" {
+		t.Fatalf("stats window drifted: %d/%q", webhookStatsWindowHours, webhookStatsWindow)
+	}
+}
+
+// webhookTestRouter mounts the real webhook routes (including the real
+// permission middleware) on a bare router. A nil identity leaves the context
+// empty, which is what an unsigned request looks like.
+func webhookTestRouter(identity *operatorIdentity) (chi.Router, *App) {
+	app := testApp()
+	router := chi.NewRouter()
+	if identity != nil {
+		stuffed := *identity
+		router.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), operatorContextKey{}, stuffed)))
+			})
+		})
+	}
+	app.mountOperatorWebhookRoutes(router)
+	return router, app
+}
+
+func webhookErrorCode(t *testing.T, body []byte) string {
+	t.Helper()
+	var payload struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("decode error body %s: %v", body, err)
+	}
+	return payload.Code
+}
+
+func TestWebhookStatsRouteIsRegisteredPastTheEndpointWildcard(t *testing.T) {
+	router, _ := webhookTestRouter(nil)
+	for _, path := range []string{"/webhooks/stats", "/webhooks/deliveries", "/webhooks/deliveries/replay-bulk", "/webhooks/deliveries/d1/replay", "/webhooks/w1/test"} {
+		if !router.Match(chi.NewRouteContext(), http.MethodGet, path) && !router.Match(chi.NewRouteContext(), http.MethodPost, path) {
+			t.Fatalf("route %s is not registered (static routes must win over {webhookID}/{deliveryID})", path)
+		}
+	}
+}
+
+func TestWebhookStatsRequiresSession(t *testing.T) {
+	router, _ := webhookTestRouter(nil)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/webhooks/stats"},
+		{http.MethodPost, "/webhooks/deliveries/replay-bulk"},
+	} {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}")))
+		if recorder.Code != http.StatusUnauthorized {
+			t.Fatalf("%s %s status = %d want 401", tc.method, tc.path, recorder.Code)
+		}
+		if code := webhookErrorCode(t, recorder.Body.Bytes()); code != "operator_auth_required" {
+			t.Fatalf("%s %s code = %q want operator_auth_required", tc.method, tc.path, code)
+		}
+	}
+}
+
+func TestWebhookStatsAndBulkReplayRequireWebhookPermissions(t *testing.T) {
+	// ANALYST has no webhook.read/webhook.manage, so both new endpoints must be
+	// refused before any query runs (the app has a nil pool in these tests).
+	analyst := &operatorIdentity{Role: "ANALYST", MembershipStatus: "ACTIVE", TenantID: "t1", Username: "analyst"}
+	router, _ := webhookTestRouter(analyst)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/webhooks/stats"},
+		{http.MethodPost, "/webhooks/deliveries/replay-bulk"},
+	} {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}")))
+		if recorder.Code != http.StatusForbidden {
+			t.Fatalf("%s %s status = %d want 403", tc.method, tc.path, recorder.Code)
+		}
+		if code := webhookErrorCode(t, recorder.Body.Bytes()); code != "operator_permission_required" {
+			t.Fatalf("%s %s code = %q want operator_permission_required", tc.method, tc.path, code)
+		}
+	}
+}
+
+// TestWebhookBulkReplayValidatesBeforeTouchingDatabase proves the manage path
+// reaches the handler and rejects bad input (and bad JSON) with 400 rather than
+// panicking on the nil pool, i.e. validation happens before any query.
+func TestWebhookBulkReplayValidatesBeforeTouchingDatabase(t *testing.T) {
+	owner := &operatorIdentity{Role: "OWNER", MembershipStatus: "ACTIVE", TenantID: "t1", Username: "owner"}
+	router, _ := webhookTestRouter(owner)
+	cases := []struct {
+		name string
+		body string
+		code string
+	}{
+		{"pending status", `{"status":"PENDING"}`, "invalid_webhook"},
+		{"delivered status", `{"status":"DELIVERED"}`, "invalid_webhook"},
+		{"unknown field", `{"status":"","unsafe":true}`, "invalid_json"},
+		{"broken json", `{`, "invalid_json"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/webhooks/deliveries/replay-bulk", strings.NewReader(tc.body))
+			router.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d want 400", recorder.Code)
+			}
+			if code := webhookErrorCode(t, recorder.Body.Bytes()); code != tc.code {
+				t.Fatalf("code = %q want %q", code, tc.code)
+			}
+		})
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -43,6 +44,11 @@ const (
 	webhookDeliveryMax    = 200
 	webhookLastErrorMax   = 500
 	webhookDispatchBatch  = 10
+	// webhookStatsWindowHours is the fixed statistics window. It is a constant,
+	// not a query parameter: the console renders exactly "最近 24h" and a
+	// caller-chosen window would make the number incomparable between tenants.
+	webhookStatsWindowHours = 24
+	webhookStatsWindow      = "24 hours"
 )
 
 // webhookEvents is the closed event catalogue exposed to tenants.
@@ -99,6 +105,60 @@ type webhookDelivery struct {
 	LastError      string          `json:"last_error"`
 	DeliveredAt    *time.Time      `json:"delivered_at"`
 	CreatedAt      time.Time       `json:"created_at"`
+}
+
+// webhookEndpointStat is one row of the 24h delivery digest. Counts come from a
+// LEFT JOIN so an endpoint with no traffic still appears with zeroes instead of
+// disappearing from the console strip.
+type webhookEndpointStat struct {
+	EndpointID  string  `json:"endpoint_id"`
+	Name        string  `json:"name"`
+	URL         string  `json:"url"`
+	Enabled     bool    `json:"enabled"`
+	Total       int     `json:"total"`
+	Delivered   int     `json:"delivered"`
+	Failed      int     `json:"failed"`
+	Dead        int     `json:"dead"`
+	Pending     int     `json:"pending"`
+	SuccessRate float64 `json:"success_rate"`
+}
+
+// webhookBulkReplayInput is the body of POST /webhooks/deliveries/replay-bulk.
+// An empty status means "both replayable states" (FAILED and DEAD); any other
+// value is rejected so DELIVERED/PENDING rows can never be re-queued in bulk.
+type webhookBulkReplayInput struct {
+	EndpointID string `json:"endpoint_id"`
+	Status     string `json:"status"`
+}
+
+func (input *webhookBulkReplayInput) normalize() {
+	input.EndpointID = strings.TrimSpace(input.EndpointID)
+	input.Status = strings.ToUpper(strings.TrimSpace(input.Status))
+}
+
+// statuses returns the delivery states this request may touch.
+func (input webhookBulkReplayInput) statuses() ([]string, bool) {
+	switch input.Status {
+	case "":
+		return []string{"FAILED", "DEAD"}, true
+	case "FAILED":
+		return []string{"FAILED"}, true
+	case "DEAD":
+		return []string{"DEAD"}, true
+	default:
+		return nil, false
+	}
+}
+
+// webhookSuccessRate reports delivered/total as a percentage rounded to two
+// decimals. An endpoint with no deliveries in the window reports 0, which the
+// console renders as an em dash because total is zero.
+func webhookSuccessRate(delivered, total int) float64 {
+	if total <= 0 {
+		return 0
+	}
+	rate := float64(delivered) / float64(total) * 100
+	return math.Round(rate*100) / 100
 }
 
 func (input *webhookEndpointInput) normalize() {
@@ -618,6 +678,112 @@ func (a *App) listWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total, "limit": limit, "offset": offset, "has_more": offset+len(items) < total})
 }
 
+// webhookDeliveryStats is the 24h digest behind the console strip. The tenant
+// always comes from the operator session; there is deliberately no tenant
+// parameter and no endpoint parameter, so the caller cannot widen the scope.
+func (a *App) webhookDeliveryStats(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	rows, err := a.db.Query(r.Context(), `
+		SELECT e.id, e.name, e.url, e.enabled,
+		       COUNT(d.id),
+		       COUNT(d.id) FILTER (WHERE d.status='DELIVERED'),
+		       COUNT(d.id) FILTER (WHERE d.status='FAILED'),
+		       COUNT(d.id) FILTER (WHERE d.status='DEAD'),
+		       COUNT(d.id) FILTER (WHERE d.status='PENDING')
+		FROM webhook_endpoints e
+		LEFT JOIN webhook_deliveries d
+		       ON d.endpoint_id=e.id
+		      AND d.tenant_id=e.tenant_id
+		      AND d.created_at >= NOW() - $2::interval
+		WHERE e.tenant_id=$1 AND e.deleted_at IS NULL
+		GROUP BY e.id, e.name, e.url, e.enabled, e.created_at
+		ORDER BY e.created_at DESC`, identity.TenantID, webhookStatsWindow)
+	if err != nil {
+		a.logError(r, "load webhook stats failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Webhook statistics could not be loaded.")
+		return
+	}
+	defer rows.Close()
+	items := make([]webhookEndpointStat, 0)
+	for rows.Next() {
+		var item webhookEndpointStat
+		if err := rows.Scan(&item.EndpointID, &item.Name, &item.URL, &item.Enabled, &item.Total, &item.Delivered, &item.Failed, &item.Dead, &item.Pending); err != nil {
+			a.logError(r, "scan webhook stats failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Webhook statistics could not be loaded.")
+			return
+		}
+		item.SuccessRate = webhookSuccessRate(item.Delivered, item.Total)
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		a.logError(r, "iterate webhook stats failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Webhook statistics could not be loaded.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"window_hours": webhookStatsWindowHours, "endpoints": items})
+}
+
+// replayWebhookDeliveriesBulk re-queues every replayable delivery that matches
+// the filter. It mirrors the single-delivery replay state change exactly
+// (PENDING, attempts reset, cleared error and locks) but only ever looks at
+// FAILED/DEAD rows of enabled, non-deleted endpoints, because the dispatcher
+// skips deliveries whose endpoint is disabled or deleted.
+func (a *App) replayWebhookDeliveriesBulk(w http.ResponseWriter, r *http.Request) {
+	identity, _ := operatorIdentityFromContext(r.Context())
+	var input webhookBulkReplayInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "The request body is not valid JSON.")
+		return
+	}
+	input.normalize()
+	statuses, ok := input.statuses()
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_webhook", "Bulk replay only accepts status FAILED or DEAD.")
+		return
+	}
+	if input.EndpointID != "" {
+		var active bool
+		err := a.db.QueryRow(r.Context(), `SELECT enabled AND deleted_at IS NULL FROM webhook_endpoints WHERE id=$1 AND tenant_id=$2`, input.EndpointID, identity.TenantID).Scan(&active)
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "webhook_not_found", "Webhook endpoint was not found.")
+			return
+		}
+		if err != nil {
+			a.logError(r, "load webhook endpoint for bulk replay failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The deliveries could not be replayed.")
+			return
+		}
+		if !active {
+			writeError(w, http.StatusConflict, "webhook_disabled", "Enable the endpoint before replaying its deliveries.")
+			return
+		}
+	}
+	tag, err := a.db.Exec(r.Context(), `
+		UPDATE webhook_deliveries d
+		SET status='PENDING', attempts=0, next_attempt_at=NOW(), last_error='',
+		    locked_at=NULL, locked_by=NULL, updated_at=NOW()
+		FROM webhook_endpoints e
+		WHERE d.endpoint_id=e.id
+		  AND e.tenant_id=d.tenant_id
+		  AND e.enabled
+		  AND e.deleted_at IS NULL
+		  AND d.tenant_id=$1
+		  AND ($2='' OR d.endpoint_id=$2)
+		  AND d.status = ANY($3::text[])`, identity.TenantID, input.EndpointID, statuses)
+	if err != nil {
+		a.logError(r, "bulk replay webhook deliveries failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The deliveries could not be replayed.")
+		return
+	}
+	replayed := int(tag.RowsAffected())
+	resourceID := input.EndpointID
+	if resourceID == "" {
+		resourceID = "all-endpoints"
+	}
+	a.recordOperatorAuditTyped(r, identity.TenantID, "WEBHOOK_DELIVERIES_REPLAYED", "webhook_deliveries", resourceID, identity.Username)
+	writeJSON(w, http.StatusOK, map[string]any{"replayed": replayed})
+}
+
 func (a *App) replayWebhookDelivery(w http.ResponseWriter, r *http.Request) {
 	identity, _ := operatorIdentityFromContext(r.Context())
 	deliveryID := chi.URLParam(r, "deliveryID")
@@ -804,11 +970,16 @@ func (a *App) RunWebhookDispatcher(ctx context.Context) {
 // calls it inside the operator group in app.go.
 func (a *App) mountOperatorWebhookRoutes(r chi.Router) {
 	r.With(a.requirePermission(permissionWebhookRead)).Get("/webhooks", a.listWebhooks)
+	// Static paths are registered before the {webhookID} patterns so chi's trie
+	// always prefers them, and /webhooks/deliveries/replay-bulk never collides
+	// with /webhooks/deliveries/{deliveryID}/replay.
+	r.With(a.requirePermission(permissionWebhookRead)).Get("/webhooks/stats", a.webhookDeliveryStats)
+	r.With(a.requirePermission(permissionWebhookRead)).Get("/webhooks/deliveries", a.listWebhookDeliveries)
+	r.With(a.requirePermission(permissionWebhookManage)).Post("/webhooks/deliveries/replay-bulk", a.replayWebhookDeliveriesBulk)
 	r.With(a.requirePermission(permissionWebhookManage)).Post("/webhooks", a.createWebhook)
 	r.With(a.requirePermission(permissionWebhookManage)).Put("/webhooks/{webhookID}", a.updateWebhook)
 	r.With(a.requirePermission(permissionWebhookManage)).Delete("/webhooks/{webhookID}", a.deleteWebhook)
 	r.With(a.requirePermission(permissionWebhookManage)).Post("/webhooks/{webhookID}/rotate-secret", a.rotateWebhookSecret)
 	r.With(a.requirePermission(permissionWebhookManage)).Post("/webhooks/{webhookID}/test", a.testWebhook)
-	r.With(a.requirePermission(permissionWebhookRead)).Get("/webhooks/deliveries", a.listWebhookDeliveries)
 	r.With(a.requirePermission(permissionWebhookManage)).Post("/webhooks/deliveries/{deliveryID}/replay", a.replayWebhookDelivery)
 }

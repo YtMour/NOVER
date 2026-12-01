@@ -8,7 +8,9 @@ import {
   deleteWebhookEndpoint,
   loadWebhookDeliveries,
   loadWebhookEndpoints,
+  loadWebhookStats,
   replayWebhookDelivery,
+  replayWebhookDeliveriesBulk,
   rotateWebhookSecret,
   testWebhookEndpoint,
   updateWebhookEndpoint,
@@ -18,6 +20,7 @@ import {
   type WebhookDelivery,
   type WebhookDraft,
   type WebhookEndpoint,
+  type WebhookEndpointStats,
   type WebhookEvent,
 } from '../../lib/apiWebhooks'
 
@@ -33,6 +36,8 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
   const toast = useToast()
   const [endpoints, setEndpoints] = useState<WebhookEndpoint[]>([])
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([])
+  const [stats, setStats] = useState<WebhookEndpointStats[]>([])
+  const [statsWindowHours, setStatsWindowHours] = useState(24)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [draft, setDraft] = useState<WebhookDraft>(emptyDraft)
@@ -53,6 +58,14 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
       setEndpoints(endpointData.items)
       setDeliveries(deliveryData.items)
       setError('')
+      // 统计是新接口：旧 API 或统计查询失败时不应拖垮端点/投递主列表。
+      try {
+        const statsData = await loadWebhookStats(token)
+        setStats(statsData.endpoints)
+        setStatsWindowHours(statsData.window_hours)
+      } catch {
+        setStats([])
+      }
     } catch (failure) {
       setError(describeError(failure))
     } finally {
@@ -210,6 +223,26 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
     }
   }
 
+  // 批量重放：只回收 FAILED/DEAD（status 省略 = 两类都重放）。端点筛选存在时
+  // 只作用于该端点，二次确认里把范围写清楚，避免误重放整租户。
+  async function replayAllFailed() {
+    if (!canManage) return
+    const scope = endpointFilter
+      ? `端点「${endpoints.find((item) => item.id === endpointFilter)?.name ?? '已删除'}」`
+      : '全部端点'
+    if (!window.confirm(`把${scope}最近失败的投递（失败待重试 + 死信）全部重新排队？已完成和排队中的投递不会受影响。`)) return
+    setBusy('replay-all')
+    try {
+      const result = await replayWebhookDeliveriesBulk(token, { endpointId: endpointFilter || undefined })
+      toast.push(result.replayed > 0 ? 'success' : 'info', result.replayed > 0 ? `已重新排队 ${result.replayed} 条投递` : '没有可重放的投递')
+      await refresh()
+    } catch (failure) {
+      setError(describeError(failure))
+    } finally {
+      setBusy('')
+    }
+  }
+
   useEffect(() => {
     if (!selectedDelivery) return
     function onKeyDown(event: KeyboardEvent) {
@@ -251,6 +284,27 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
       </header>
 
       {error && <StatusMessage kind="error">{error}</StatusMessage>}
+
+      {stats.length > 0 && (
+        <div style={{ display: 'grid', gap: '8px', margin: '14px 0' }}>
+          <p className="section-kicker" style={{ margin: 0 }}>最近 {statsWindowHours} 小时投递概览</p>
+          <div className="system-status-facts">
+            {stats.map((item) => {
+              const tone = item.total === 0 ? '' : item.delivered === item.total ? ' system-status-fact--ok' : ' system-status-fact--warn'
+              return (
+                <article key={item.endpoint_id} className={`system-status-fact${tone}`}>
+                  <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{item.name}{item.enabled ? '' : ' · 已停用'}</span>
+                  <strong>{item.total === 0 ? '—' : `${item.success_rate}%`}</strong>
+                  <small>
+                    投递 {item.total} · 成功 {item.delivered} · 失败 {item.failed} · 死信 {item.dead}
+                    {item.pending > 0 ? ` · 待投递 ${item.pending}` : ''}
+                  </small>
+                </article>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       {revealedSecret && (
         <div className="webhook-secret-banner">
@@ -343,6 +397,11 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
         <div className="section-heading">
           <h3>最近投递</h3>
           <div className="webhook-delivery-filters">
+            {canManage && (
+              <button type="button" className="button button-secondary" title="把失败待重试与死信的投递全部重新排队" disabled={busy === 'replay-all'} onClick={() => void replayAllFailed()}>
+                <RotateCcw size={14} />重放全部失败
+              </button>
+            )}
             {endpointFilter && (
               <button type="button" className="webhook-filter-chip" onClick={() => setEndpointFilter('')}>
                 端点：{endpoints.find((item) => item.id === endpointFilter)?.name ?? '已删除'} ×

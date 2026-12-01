@@ -365,6 +365,8 @@ curl -s -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login/mfa \
 | `POST` | `/webhooks/{id}/rotate-secret` | `webhook.manage` |
 | `POST` | `/webhooks/{id}/test` | `webhook.manage` |
 | `GET` | `/webhooks/deliveries` | `webhook.read` |
+| `GET` | `/webhooks/stats` | `webhook.read` |
+| `POST` | `/webhooks/deliveries/replay-bulk` | `webhook.manage` |
 | `POST` | `/webhooks/deliveries/{id}/replay` | `webhook.manage` |
 | `GET` | `/system/status` | `settings.read` |
 | `GET` | `/ops/health` | `activity.read` |
@@ -470,6 +472,8 @@ POST /api/v1/cp-7f3c/webhooks
 - **软删除（v0.10.0）**：`DELETE /webhooks/{id}` 将端点标记 `deleted_at` 并禁用，不再出现在列表、不参与投递；其历史投递保留（列表仍显示端点名），排队中的 `PENDING` 投递置 `FAILED`（`last_error=endpoint deleted`）。对已删除端点重放返回 `409 webhook_disabled`，再次删除返回 `404 webhook_not_found`。
 - 投递请求头：`X-NOVER-Timestamp`、`X-NOVER-Event`、`X-NOVER-Delivery`、`X-NOVER-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`；body 为 `{id,event,created_at,data}`。
 - 失败重试 30s/2m/10m/1h/6h，第 5 次进入 `DEAD`；`POST /webhooks/deliveries/{id}/replay` 仅接受 `FAILED`/`DEAD`，重放后 `attempts=0`。dispatcher 以 `locked_at/locked_by` 租约（10 分钟）领取，多实例不会重复投递。
+- `GET /webhooks/stats`（v0.10.10）返回最近 24h 的 `{window_hours,endpoints[{endpoint_id,name,url,enabled,total,delivered,failed,dead,pending,success_rate}]}`；窗口固定，租户来自会话，零投递端点也会出现。
+- `POST /webhooks/deliveries/replay-bulk`（v0.10.10）body `{endpoint_id?, status?}`，`status` 仅 `FAILED`/`DEAD`（省略=两类都重放）；只处理启用且未删除端点，返回 `{replayed:n}` 并写审计 `WEBHOOK_DELIVERIES_REPLAYED`。非法状态返回 `400 invalid_webhook`，端点不存在返回 `404 webhook_not_found`，端点停用返回 `409 webhook_disabled`。
 - 错误码：`invalid_webhook`(400，含非法 URL/事件/状态)、`webhook_not_found`(404)、`webhook_limit_reached`(409)、`webhook_disabled`(409，向已停用/已删除端点重放)。
 - 新增权限 `webhook.read` / `webhook.manage`（租户 OWNER/ADMIN 与平台所有者）。
 

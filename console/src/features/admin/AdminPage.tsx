@@ -387,7 +387,9 @@ export function AdminPage() {
       <Suspense fallback={<AdminViewSkeleton />}>
       {view === 'overview' && <AdminOverview products={products.data?.items ?? []} summary={activity.data?.summary} loading={products.isLoading || activity.isLoading} />}
 
-      {view === 'products' && <><section className="product-studio">
+      {view === 'products' && <><ProductPublishWizard token={adminToken} product={creatingDraft ? undefined : selectedProduct} isCreating={creatingDraft} />
+
+      <section className="product-studio product-wizard-target" id="product-content">
         <div className="product-studio-heading">
           <div className="admin-section-heading"><div className="tool-icon tool-icon--green"><PackagePlus size={18} /></div><div><span className="section-kicker">STEP 01 · CONTENT</span><h2>商品内容与实时预览</h2></div></div>
           <a className="studio-model-note" href={`${import.meta.env.VITE_STOREFRONT_URL || 'http://localhost:45173'}/spaces/${session.data?.tenant_slug}`} target="_blank" rel="noreferrer"><span className="tiny-status-dot" />打开当前空间的公开商品页 ↗</a>
@@ -416,24 +418,24 @@ export function AdminPage() {
 
       <div className="admin-grid admin-tools-grid product-workflow-tools">
 
-        <section className="admin-section">
+        <section className="admin-section product-wizard-target" id="product-images">
           <div className="admin-section-heading"><div className="tool-icon tool-icon--amber"><ImagePlus size={18} /></div><div><span className="section-kicker">STEP 02 · VISUALS</span><h2>商品效果图片</h2></div></div>
           <ProductImageManager key={selectedId} token={adminToken} productId={selectedId} productName={selectedProduct?.name ?? ''} productStatus={selectedProduct?.status} onUpdated={async () => { toast.success('商品效果图片已更新。'); await reloadProducts() }} onError={handleError} />
         </section>
 
         <div className="version-delivery-grid">
-          <section className="admin-section release-management-section">
+          <section className="admin-section release-management-section product-wizard-target" id="product-versions">
             <div className="admin-section-heading"><div className="tool-icon tool-icon--blue"><GitBranch size={18} /></div><div><span className="section-kicker">STEP 03 · VERSION</span><h2>版本与更新说明</h2></div></div>
             <ReleaseManager token={adminToken} product={selectedProduct} onNotice={(message) => toast.success(message)} onError={handleError} />
           </section>
 
-          <section className="admin-section">
+          <section className="admin-section product-wizard-target" id="product-assets">
             <div className="admin-section-heading"><div className="tool-icon tool-icon--blue"><FileUp size={18} /></div><div><span className="section-kicker">STEP 04 · DELIVERY</span><h2>上传版本交付文件</h2></div></div>
             <AssetUpload key={selectedId} token={adminToken} productId={selectedId} enabled={selectedProduct?.status !== 'ARCHIVED'} onUploaded={async () => { toast.success('文件已绑定版本并记录校验值。'); await reloadProducts() }} onError={handleError} />
           </section>
         </div>
 
-        <section className="admin-section publish-product-section">
+        <section className="admin-section publish-product-section product-wizard-target" id="product-publish">
           <div className="admin-section-heading"><div className="tool-icon tool-icon--green"><Send size={18} /></div><div><span className="section-kicker">STEP 05 · PUBLISH</span><h2>发布商品与版本</h2></div></div>
           <ProductPublishControl token={adminToken} product={selectedProduct} onPublished={async () => { toast.success(`「${selectedProduct?.name ?? '商品'}」已发布；现在可以发布已上传文件的版本。`); await reloadProducts() }} onError={handleError} />
         </section>
@@ -984,6 +986,86 @@ function AssetUpload({ token, productId, enabled, onUploaded, onError }: { token
       const status = releases.data?.items.find((release) => release.id === item.release_id)?.status
       return <div className="asset-list-row" key={item.id}><div><strong title={item.file_name}>{item.file_name}</strong><span>{item.release_version || '历史交付'} · {(item.size_bytes / 1024 / 1024).toFixed(2)} MB · SHA-256 {item.sha256.slice(0, 12)}…</span></div>{status === 'DRAFT' ? <button className="icon-button icon-button--small icon-button--danger" type="button" title="删除草稿文件" aria-label={`删除草稿文件 ${item.file_name}`} disabled={deleteMutation.isPending} onClick={() => { if (window.confirm(`删除草稿文件「${item.file_name}」？`)) deleteMutation.mutate(item.id) }}><Trash2 size={15} aria-hidden="true" /></button> : <span className="asset-locked-label"><LockKeyhole size={13} />{status === 'PUBLISHED' ? '已发布' : '只读'}</span>}</div>
     })}</div> : <p className="field-note">当前商品尚未上传交付文件。</p>}</div>
+  )
+}
+
+type ProductWizardStep = {
+  targetId: string
+  label: string
+  hint: string
+  done: boolean
+}
+
+// 发布向导的跳转：区块用稳定 id 定位，prefers-reduced-motion 下改用即时滚动。
+function scrollToProductSection(targetId: string) {
+  const target = document.getElementById(targetId)
+  if (!target) return
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
+}
+
+function ProductPublishWizard({ token, product, isCreating }: { token: string; product?: Product; isCreating: boolean }) {
+  // 与版本管理、交付文件区共用同一 query key，命中缓存时不额外请求。
+  const releases = useQuery({ queryKey: ['product-releases', token, product?.id], queryFn: () => loadProductReleases(token, product!.id), enabled: Boolean(product?.id), retry: false })
+  const releaseItems = releases.data?.items ?? []
+  const publishedVersion = product?.current_release_version ?? ''
+  const hasContent = Boolean(product?.name.trim() && product.description.trim())
+  const imageCount = product?.images?.length ?? 0
+  const assetCount = product?.asset_count ?? 0
+  const published = product?.status === 'ACTIVE'
+  const steps: ProductWizardStep[] = [
+    {
+      targetId: 'product-content',
+      label: '商品资料',
+      done: hasContent,
+      hint: !product ? (isCreating ? '填写名称与简介后保存草稿。' : '先新建或选择商品草稿。') : hasContent ? '名称与简介已保存。' : '还缺商品名称或简介。',
+    },
+    {
+      targetId: 'product-images',
+      label: '效果图',
+      done: imageCount > 0,
+      hint: imageCount > 0 ? `已上传 ${imageCount} 张效果图。` : '建议至少 1 张，非发布必需。',
+    },
+    {
+      targetId: 'product-versions',
+      label: '版本',
+      done: releaseItems.length > 0,
+      hint: !product ? '保存商品后创建版本草稿。' : releases.isLoading ? '正在读取版本…' : releases.isError ? '版本状态读取失败，可到版本区块重试。' : publishedVersion ? `最新已发布版本 ${publishedVersion}。` : releaseItems.length ? `${releaseItems.length} 个版本草稿，尚未发布。` : '还没有版本，先创建版本草稿。',
+    },
+    {
+      targetId: 'product-assets',
+      label: '交付文件',
+      done: assetCount > 0,
+      hint: assetCount > 0 ? `已绑定 ${assetCount} 个交付文件。` : '发布前至少需要 1 个交付文件。',
+    },
+    {
+      targetId: 'product-publish',
+      label: '发布',
+      done: published,
+      hint: published ? '商品已在公开目录展示。' : !product ? '完成前四步后发布。' : product.status === 'ARCHIVED' ? '商品已归档，可在发布区恢复并发布。' : assetCount > 0 ? '资料与文件就绪，可执行发布。' : '上传交付文件后即可发布。',
+    },
+  ]
+  const readyCount = steps.filter((step) => step.done).length
+  return (
+    <section className="admin-section product-publish-wizard" aria-labelledby="product-publish-wizard-heading">
+      <div className="product-wizard-head">
+        <div className="admin-section-heading"><div className="tool-icon tool-icon--green"><Check size={18} /></div><div><span className="section-kicker">PUBLISH GUIDE</span><h2 id="product-publish-wizard-heading">商品发布向导</h2></div></div>
+        <span className="product-wizard-count" role="status" aria-live="polite">{readyCount}/5 步就绪</span>
+      </div>
+      <p className="product-wizard-lead">按顺序补齐资料、效果图、版本与交付文件后再发布；点任意一步可直接跳到对应区块。</p>
+      <div className="product-wizard-meter" aria-hidden="true"><i style={{ width: `${readyCount * 20}%` }} /></div>
+      <ol className="product-wizard-steps">
+        {steps.map((step, index) => (
+          <li key={step.targetId} className={`product-wizard-step ${step.done ? 'is-ready' : ''}`}>
+            <button type="button" className="product-wizard-step-button" title={`跳到「${step.label}」区块`} aria-label={`第 ${index + 1} 步：${step.label}，${step.done ? '已完成' : '待完成'}；跳到对应区块`} onClick={() => scrollToProductSection(step.targetId)}>
+              <span className="product-wizard-step-top"><span className="product-wizard-step-index">{index + 1}</span><span className="product-wizard-step-state">{step.done ? '已完成' : '待完成'}</span></span>
+              <strong className="product-wizard-step-label">{step.label}</strong>
+              <small className="product-wizard-step-hint">{step.hint}</small>
+            </button>
+          </li>
+        ))}
+      </ol>
+    </section>
   )
 }
 

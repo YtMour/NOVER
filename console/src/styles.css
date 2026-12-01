@@ -6426,3 +6426,170 @@ html.theme-transitioning *::after {
 .admin-view-skeleton .skeleton-block {
   width: 100%;
 }
+/* 控制台商品发布向导：5 步进度 + 区块跳转。沿用暖白/墨黑/雾蓝/银灰 token，
+   列宽只用 minmax(0, ...) 与 auto-fit，窄屏换行而不产生横向溢出。 */
+.admin-page > .product-publish-wizard {
+  grid-column: 2;
+  min-width: 0;
+  margin-bottom: 18px;
+}
+
+.product-wizard-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.product-wizard-head .admin-section-heading {
+  margin: 0;
+}
+
+.product-wizard-count {
+  color: var(--green);
+  background: var(--green-soft);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 640;
+  white-space: nowrap;
+}
+
+.product-wizard-lead {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.product-wizard-meter {
+  margin: 12px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-muted);
+  height: 5px;
+  overflow: hidden;
+}
+
+.product-wizard-meter i {
+  display: block;
+  height: 100%;
+  background: var(--green);
+  border-radius: 999px;
+  transition: width .3s ease;
+}
+
+.product-wizard-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.product-wizard-step {
+  display: flex;
+  min-width: 0;
+}
+
+.product-wizard-step-button {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-muted);
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .2s ease, background-color .2s ease, transform .2s ease;
+}
+
+.product-wizard-step-button:hover {
+  border-color: var(--blue-action);
+  background: var(--white);
+  transform: translateY(-1px);
+}
+
+.product-wizard-step-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.product-wizard-step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--white);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 640;
+  flex: none;
+}
+
+.product-wizard-step-state {
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.product-wizard-step-label {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 640;
+  overflow-wrap: anywhere;
+}
+
+.product-wizard-step-hint {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.product-wizard-step.is-ready .product-wizard-step-button {
+  border-color: var(--green);
+  background: var(--green-soft);
+}
+
+.product-wizard-step.is-ready .product-wizard-step-index {
+  border-color: var(--green);
+  background: var(--green);
+  color: var(--white);
+}
+
+.product-wizard-step.is-ready .product-wizard-step-state {
+  color: var(--green);
+  font-weight: 640;
+}
+
+.product-wizard-target {
+  scroll-margin-top: 92px;
+}
+
+@media (max-width: 1050px) {
+  .product-wizard-steps {
+    grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .product-wizard-steps {
+    grid-template-columns: 1fr;
+  }
+
+  .product-wizard-target {
+    scroll-margin-top: 76px;
+  }
+}

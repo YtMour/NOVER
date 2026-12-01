@@ -47,6 +47,29 @@ export type WebhookDraft = {
   description: string
 }
 
+// 24h 聚合（GET /webhooks/stats）。window_hours 由后端固定为 24；租户来自会话，
+// 前端不传 tenant，也不能指定统计窗口。
+export type WebhookEndpointStats = {
+  endpoint_id: string
+  name: string
+  url: string
+  enabled: boolean
+  total: number
+  delivered: number
+  failed: number
+  dead: number
+  pending: number
+  success_rate: number
+}
+
+export type WebhookStats = {
+  window_hours: number
+  endpoints: WebhookEndpointStats[]
+}
+
+/** 批量重放只接受这两个终态，其余状态由后端拒绝。 */
+export type WebhookReplayStatus = 'FAILED' | 'DEAD'
+
 const endpointSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -175,6 +198,40 @@ export function loadWebhookDeliveries(token: string, endpointID = '', status = '
 
 export function replayWebhookDelivery(token: string, id: string) {
   return requestJSON(token, 'POST', operatorPath(`/deliveries/${id}/replay`), undefined, z.object({ status: z.string() }))
+}
+
+const endpointStatsSchema = z.object({
+  endpoint_id: z.string(),
+  name: z.string(),
+  url: z.string(),
+  enabled: z.boolean(),
+  total: z.number(),
+  delivered: z.number(),
+  failed: z.number(),
+  dead: z.number(),
+  pending: z.number(),
+  success_rate: z.number(),
+})
+
+const statsSchema = z.object({
+  window_hours: z.number(),
+  endpoints: z.array(endpointStatsSchema),
+})
+
+/** 最近 24h 每个端点的投递量与成功率；零投递端点也会返回（后端 LEFT JOIN）。 */
+export async function loadWebhookStats(token: string): Promise<WebhookStats> {
+  return requestJSON(token, 'GET', operatorPath('/stats'), undefined, statsSchema)
+}
+
+/**
+ * 批量重放：只影响 FAILED/DEAD。status 省略表示两类都重放；
+ * endpoint_id 省略表示本租户全部端点（停用/已删除端点由后端自动排除）。
+ */
+export function replayWebhookDeliveriesBulk(token: string, input: { endpointId?: string; status?: WebhookReplayStatus } = {}) {
+  const payload: Record<string, string> = {}
+  if (input.endpointId) payload.endpoint_id = input.endpointId
+  if (input.status) payload.status = input.status
+  return requestJSON(token, 'POST', operatorPath('/deliveries/replay-bulk'), payload, z.object({ replayed: z.number() }))
 }
 
 export const webhookEventLabel: Record<WebhookEvent, string> = {
