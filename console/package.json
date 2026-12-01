@@ -1,13 +1,14 @@
 {
   "name": "nover-console",
   "private": true,
-  "version": "0.10.1",
+  "version": "0.10.2",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "tsc -b && vite build",
+    "build": "node scripts/check-classes.mjs && tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "typecheck": "tsc -b --pretty"
+    "typecheck": "tsc -b --pretty",
+    "check:classes": "node scripts/check-classes.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.90.2",

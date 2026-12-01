@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Copy, Plus, RefreshCw, RotateCcw, Send, Trash2 } from 'lucide-react'
+import { Copy, Eye, FlaskConical, Inbox, Pencil, Plus, Power, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react'
 import { StatusMessage } from '../../components/StatusMessage'
 import { useToast } from '../../components/Toast'
 import { describeError } from '../../lib/errors'
@@ -41,6 +41,7 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
   const [revealedSecret, setRevealedSecret] = useState('')
   const [deliveryFilter, setDeliveryFilter] = useState('')
   const [endpointFilter, setEndpointFilter] = useState(initialEndpointId)
+  const [selectedDelivery, setSelectedDelivery] = useState<WebhookDelivery | null>(null)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -78,6 +79,7 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
       description: endpoint.description,
     })
     setRevealedSecret('')
+    requestAnimationFrame(() => document.querySelector('.webhook-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
   }
 
   function resetDraft() {
@@ -97,6 +99,15 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
     if (!canManage) return
     if (!draft.name.trim() || !draft.url.trim() || draft.events.length === 0) {
       setError('填写名称、HTTPS 地址，并至少选择一个事件。')
+      return
+    }
+    try {
+      if (new URL(draft.url).protocol !== 'https:') {
+        setError('Webhook 地址必须使用 HTTPS。')
+        return
+      }
+    } catch {
+      setError('Webhook 地址格式不正确，请填写完整的 HTTPS URL。')
       return
     }
     setBusy('save')
@@ -161,6 +172,7 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
     setBusy(endpoint.id)
     try {
       await deleteWebhookEndpoint(token, endpoint.id)
+      if (endpointFilter === endpoint.id) setEndpointFilter('')
       toast.push('success', 'Webhook 已删除，历史投递保留')
       await refresh()
     } catch (failure) {
@@ -198,6 +210,24 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
     }
   }
 
+  useEffect(() => {
+    if (!selectedDelivery) return
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setSelectedDelivery(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selectedDelivery])
+
+  async function copyPayload(delivery: WebhookDelivery) {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(delivery.payload, null, 2))
+      toast.push('success', 'Payload 已复制')
+    } catch {
+      setError('复制失败，请手动选中 Payload 文本。')
+    }
+  }
+
   async function copySecret() {
     if (!revealedSecret) return
     try {
@@ -215,7 +245,7 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
           <h2>出站 Webhook</h2>
           <p className="muted">退款与工单事件会以 HMAC 签名投递到你配置的 HTTPS 地址；失败按指数退避重试，五次后进入死信。</p>
         </div>
-        <button type="button" className="ghost-button" onClick={() => void refresh()} disabled={loading}>
+        <button type="button" className="button button-secondary" onClick={() => void refresh()} disabled={loading}>
           <RefreshCw size={16} />刷新
         </button>
       </header>
@@ -229,8 +259,8 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
             <code>{revealedSecret}</code>
           </div>
           <div className="webhook-secret-actions">
-            <button type="button" className="ghost-button" onClick={() => void copySecret()}><Copy size={16} />复制</button>
-            <button type="button" className="ghost-button" onClick={() => setRevealedSecret('')}>我已保存</button>
+            <button type="button" className="button button-secondary" onClick={() => void copySecret()}><Copy size={16} />复制</button>
+            <button type="button" className="button button-secondary" onClick={() => setRevealedSecret('')}>我已保存</button>
           </div>
         </div>
       )}
@@ -266,10 +296,10 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
             ))}
           </fieldset>
           <div className="webhook-form-actions">
-            <button type="submit" className="primary-button" disabled={busy === 'save'}>
+            <button type="submit" className="button button-primary" disabled={busy === 'save'}>
               <Plus size={16} />{editingID ? '保存修改' : '创建端点'}
             </button>
-            {editingID && <button type="button" className="ghost-button" onClick={resetDraft}>取消编辑</button>}
+            {editingID && <button type="button" className="button button-secondary" onClick={resetDraft}>取消编辑</button>}
           </div>
         </form>
       )}
@@ -285,17 +315,20 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
                 <td>{endpoint.name}{endpoint.description && <span className="muted"> · {endpoint.description}</span>}</td>
                 <td className="webhook-url">{endpoint.url}</td>
                 <td>{endpoint.events.map((event) => webhookEventLabel[event]).join('、')}</td>
-                <td>{endpoint.enabled ? '启用' : '停用'}{endpoint.last_status && <span className="muted"> · {endpoint.last_status}</span>}</td>
+                <td>
+                  <span className={`webhook-status ${endpoint.enabled ? 'is-on' : 'is-off'}`}>{endpoint.enabled ? '启用' : '停用'}</span>
+                  {endpoint.last_status && <span className="muted"> · {endpoint.last_status}</span>}
+                </td>
                 <td>{endpoint.last_delivery_at ? new Date(endpoint.last_delivery_at).toLocaleString() : '—'}{endpoint.failure_count > 0 && <span className="muted"> · 失败 {endpoint.failure_count}</span>}</td>
                 <td className="webhook-actions">
                   {canManage ? (
                     <>
-                      <button type="button" className="ghost-button" onClick={() => { setEndpointFilter(endpoint.id); document.getElementById('webhook-deliveries')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }}>投递</button>
-                      <button type="button" className="ghost-button" disabled={busy === endpoint.id} onClick={() => void test(endpoint)}><Send size={14} />测试</button>
-                      <button type="button" className="ghost-button" disabled={busy === endpoint.id} onClick={() => void toggleEndpoint(endpoint)}>{endpoint.enabled ? '停用' : '启用'}</button>
-                      <button type="button" className="ghost-button" onClick={() => startEdit(endpoint)}>编辑</button>
-                      <button type="button" className="ghost-button" disabled={busy === endpoint.id} onClick={() => void rotate(endpoint)}><RotateCcw size={14} />轮换密钥</button>
-                      <button type="button" className="ghost-button is-danger" disabled={busy === endpoint.id} onClick={() => void remove(endpoint)}><Trash2 size={14} />删除</button>
+                      <button type="button" className="button button-secondary webhook-icon-button" title="查看该端点的投递记录" aria-label="查看该端点的投递记录" onClick={() => { setEndpointFilter(endpoint.id); document.getElementById('webhook-deliveries')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }}><Inbox size={14} /></button>
+                      <button type="button" className="button button-secondary webhook-icon-button" title="发送测试投递" aria-label="发送测试投递" disabled={busy === endpoint.id} onClick={() => void test(endpoint)}><FlaskConical size={14} /></button>
+                      <button type="button" className="button button-secondary webhook-icon-button" title={endpoint.enabled ? '停用端点' : '启用端点'} aria-label={endpoint.enabled ? '停用端点' : '启用端点'} disabled={busy === endpoint.id} onClick={() => void toggleEndpoint(endpoint)}><Power size={14} /></button>
+                      <button type="button" className="button button-secondary webhook-icon-button" title="编辑端点" aria-label="编辑端点" onClick={() => startEdit(endpoint)}><Pencil size={14} /></button>
+                      <button type="button" className="button button-secondary webhook-icon-button" title="轮换签名密钥" aria-label="轮换签名密钥" disabled={busy === endpoint.id} onClick={() => void rotate(endpoint)}><RotateCcw size={14} /></button>
+                      <button type="button" className="button button-secondary webhook-icon-button is-danger" title="删除端点" aria-label="删除端点" disabled={busy === endpoint.id} onClick={() => void remove(endpoint)}><Trash2 size={14} /></button>
                     </>
                   ) : <span className="muted">只读</span>}
                 </td>
@@ -333,12 +366,13 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
                   <td>{new Date(delivery.created_at).toLocaleString()}</td>
                   <td>{delivery.endpoint_name}</td>
                   <td>{delivery.event}</td>
-                  <td>{webhookStatusLabel[delivery.status]}</td>
+                  <td><span className="webhook-delivery-status" data-status={delivery.status}>{webhookStatusLabel[delivery.status]}</span></td>
                   <td>{delivery.attempts}</td>
                   <td>{delivery.response_status ? `HTTP ${delivery.response_status}` : delivery.last_error || '—'}</td>
-                  <td>
+                  <td className="webhook-actions">
+                    <button type="button" className="button button-secondary webhook-icon-button" title="查看投递详情" aria-label="查看投递详情" onClick={() => setSelectedDelivery(delivery)}><Eye size={14} /></button>
                     {canManage && (delivery.status === 'FAILED' || delivery.status === 'DEAD') && (
-                      <button type="button" className="ghost-button" disabled={busy === delivery.id} onClick={() => void replay(delivery)}>重放</button>
+                      <button type="button" className="button button-secondary" disabled={busy === delivery.id} onClick={() => void replay(delivery)}>重放</button>
                     )}
                   </td>
                 </tr>
@@ -348,6 +382,42 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
           </table>
         </div>
       </div>
+
+      {selectedDelivery && (
+        <div className="webhook-drawer-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedDelivery(null) }}>
+          <aside className="webhook-drawer" role="dialog" aria-modal="true" aria-label="Webhook 投递详情">
+            <header className="webhook-drawer-head">
+              <div>
+                <span className="section-kicker">DELIVERY DETAIL</span>
+                <h3>{selectedDelivery.event}</h3>
+              </div>
+              <button type="button" className="icon-button" onClick={() => setSelectedDelivery(null)} aria-label="关闭投递详情"><X size={16} /></button>
+            </header>
+            <div className="webhook-drawer-meta">
+              <div><span>状态</span><strong><span className="webhook-delivery-status" data-status={selectedDelivery.status}>{webhookStatusLabel[selectedDelivery.status]}</span></strong></div>
+              <div><span>端点</span><strong>{selectedDelivery.endpoint_name}</strong></div>
+              <div><span>尝试</span><strong>{selectedDelivery.attempts}</strong></div>
+              <div><span>创建时间</span><strong>{new Date(selectedDelivery.created_at).toLocaleString()}</strong></div>
+              <div><span>下次重试</span><strong>{selectedDelivery.next_attempt_at ? new Date(selectedDelivery.next_attempt_at).toLocaleString() : '—'}</strong></div>
+              <div><span>响应</span><strong>{selectedDelivery.response_status ? `HTTP ${selectedDelivery.response_status}` : '—'}</strong></div>
+            </div>
+            {selectedDelivery.last_error && <p className="webhook-drawer-error">{selectedDelivery.last_error}</p>}
+            <div className="webhook-drawer-payload">
+              <div className="webhook-drawer-payload-head">
+                <h4>Payload</h4>
+                <button type="button" className="button button-secondary" onClick={() => void copyPayload(selectedDelivery)}><Copy size={14} />复制 JSON</button>
+              </div>
+              <pre>{JSON.stringify(selectedDelivery.payload, null, 2)}</pre>
+            </div>
+            <footer className="webhook-drawer-actions">
+              {canManage && (selectedDelivery.status === 'FAILED' || selectedDelivery.status === 'DEAD') && (
+                <button type="button" className="button button-secondary" disabled={busy === selectedDelivery.id} onClick={() => { void replay(selectedDelivery); setSelectedDelivery(null) }}>重新排队</button>
+              )}
+              <button type="button" className="button button-primary" onClick={() => setSelectedDelivery(null)}>关闭</button>
+            </footer>
+          </aside>
+        </div>
+      )}
     </section>
   )
 }
