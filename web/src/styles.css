@@ -4730,3 +4730,24 @@ html.theme-transitioning *::after {
     animation: none !important;
   }
 }
+/* v0.10.7: 骨架到内容的柔和接力；视图过渡期间不重复动画 */
+.product-detail-page:not(.product-detail-skeleton):not(.product-detail-page--no-reveal) {
+  animation: content-reveal 320ms var(--ease-standard) both;
+}
+
+@keyframes content-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .product-detail-page:not(.product-detail-skeleton) {
+    animation: none;
+  }
+}

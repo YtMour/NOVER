@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { RotateCcw, Search, X } from 'lucide-react'
 import { ApiError, fetchProducts } from '../../lib/api'
 import type { ProductSort, UpdatePolicy } from '../../types'
@@ -107,6 +107,8 @@ export function CatalogSection({ spaceSlug }: { spaceSlug?: string }) {
     // 筛选条件进入 queryKey，切换排序或策略会立刻重新取数。
     queryKey: ['public-products', spaceSlug ?? '', urlQuery, sort, policy],
     queryFn: () => fetchProducts({ space: spaceSlug, q: urlQuery, sort, updatePolicy: policy || undefined }),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
   })
 
   const items = products.data?.items ?? []

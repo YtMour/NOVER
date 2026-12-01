@@ -18,6 +18,7 @@ export function ProductDetailPage() {
     queryKey: ['product-detail', spaceSlug ?? null, productID],
     queryFn: () => loadProductDetail(productID, spaceSlug),
     enabled: productID.length > 0,
+    staleTime: 60_000,
     // 404 是确定性的“已下架/不存在”，无需重试；其他错误保留一次重试。
     retry: (failureCount, error) => !isProductNotFound(error) && failureCount < 2,
   })

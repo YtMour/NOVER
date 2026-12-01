@@ -27,6 +27,8 @@ export function ProductDetailView({ product, preview = false, imageURLs, backTo 
 
   // v0.3.0 商品资料：旧版 API 不返回这些字段，统一按空值处理，空区域不渲染。
   const sectionSuffix = preview ? 'preview' : 'public'
+  // 页面在 View Transition 中挂载时由视图过渡负责显隐，避免过渡结束后再淡入一次。
+  const skipReveal = document.documentElement.classList.contains('nover-view-transitioning')
   const highlights = (product.highlights ?? []).map((highlight) => highlight.trim()).filter(Boolean)
   const licenseTerms = product.license_terms?.trim() ?? ''
   const supportPeriod = product.support_period?.trim() ?? ''
@@ -34,7 +36,7 @@ export function ProductDetailView({ product, preview = false, imageURLs, backTo 
   const updatePolicy = updatePolicyLabel(product.update_policy, product.update_until)
 
   return (
-    <section className={`product-detail-page ${preview ? 'product-detail-page--preview' : ''}`}>
+    <section className={`product-detail-page ${preview ? 'product-detail-page--preview' : ''} ${skipReveal ? 'product-detail-page--no-reveal' : ''}`}>
       <nav className="product-detail-nav" aria-label="商品导航">
         {preview ? <span className="back-link"><ArrowLeft size={16} />返回商品目录</span> : <Link className="back-link" to={backTo}><ArrowLeft size={16} />返回商品目录</Link>}
       </nav>
@@ -51,7 +53,7 @@ export function ProductDetailView({ product, preview = false, imageURLs, backTo 
             </ul>
           </section>}
           {product.current_release_version && <div className="product-release-badge"><span>当前版本</span><strong>{product.current_release_version}</strong>{product.current_release_changelog && <small>{product.current_release_changelog}</small>}</div>}
-          {product.detail && <div className="product-detail-body markdown-body"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: ({ src, alt, ...props }) => <img {...props} src={markdownImageSource(src)} alt={alt ?? ''} /> }}>{product.detail}</ReactMarkdown></div>}
+          {product.detail && <div className="product-detail-body markdown-body"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: ({ src, alt, ...props }) => <img {...props} src={markdownImageSource(src)} alt={alt ?? ''} loading="lazy" decoding="async" /> }}>{product.detail}</ReactMarkdown></div>}
           <div className="product-detail-meta"><span><ShieldCheck size={15} />私有交付</span><span><Download size={15} />有效期内可重复获取</span></div>
         </div>
 

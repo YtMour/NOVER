@@ -109,6 +109,7 @@
 - 空状态：用户端新版用 `.empty-state-card`（`.empty-state-illustration` 内联 SVG + `.empty-state-copy` + `.empty-state-action`），旧 `.empty-state` / `.catalog-empty` / `.product-gallery-empty` 保持兼容；控制台对应 `.empty-state` / `.application-empty`。文案 12–13px `--muted`，必须含一个可执行动作（刷新/返回/联系运营），并区分“无数据”“无权限”“加载失败”。
 - 载入文案：保留单行 `.catalog-loading` / `.loading-line` 作为兜底；列表/首屏优先用骨架屏。
 - 骨架屏（v0.4.0 已实现）：`.skeleton-block`（块）+ `.skeleton-line`（行），修饰类 `--kicker/--index/--lg/--short/--meta/--page-title/--section-title/--button/--quota`；组合 `.skeleton-card`、`.skeleton-panel`、`.skeleton-gallery-block`、`.delivery-skeleton-*`。用户端使用 `--skeleton-base`/`--skeleton-sheen` 的 `1.6s` 微光，控制台用 `.skeleton-row`/`.skeleton-bar` 的 `1.5s` 明暗；容器必须 `aria-busy="true"`，可见文案用 `.sr-only role="status"`，装饰骨架 `aria-hidden="true"`；尺寸对齐真实布局避免 CLS；`prefers-reduced-motion` 下改为静态灰块；首屏 3s 未完成需给出可感知进度，10s 失败提供重试。
+- 预取与懒加载（v0.10.7）：用户端商品卡在 hover/focus/touchstart 预取路由 chunk、详情查询与封面图；懒加载使用 `lazyWithPreload`，模块就绪后同步渲染，避免 React.lazy 在 Suspense 中多等一帧。详情查询与公开目录 `staleTime` 60s，目录切换筛选使用 `keepPreviousData` 保留旧列表。冷加载骨架切换为内容时执行 320ms 淡入上移；若内容在 View Transition 中挂载则加 `.product-detail-page--no-reveal` 跳过，避免双重动画。Markdown 图片使用 `loading="lazy"` + `decoding="async"`。
 
 ### Toast / 全局提示
 - v0.4.0 已实现全局 Toast：用户端 `.toast-viewport`（`role="region" aria-label="操作通知"`），控制台 `.toast-region`；条目 `.toast` + `.toast--success/--error/--info`，图标 + 标题/正文 `.toast-copy`（控制台 `.toast-message`）+ `.toast-close`（`aria-label="关闭通知"`）。

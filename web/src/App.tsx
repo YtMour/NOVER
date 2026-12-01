@@ -1,18 +1,17 @@
-import { lazy, Suspense, useEffect } from 'react'
+import { Suspense, useEffect } from 'react'
 import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { UserPlus } from 'lucide-react'
 import { BrandMark } from './components/BrandMark'
 import { PageMotion } from './components/PageMotion'
-import { RouteLoading } from './components/Skeleton'
+import { RouteLoading, ProductDetailSkeleton } from './components/Skeleton'
 import { ThemeControl } from './components/ThemeControl'
 import { DeliveryPage } from './features/delivery/DeliveryPage'
 import { RedeemPage } from './features/redeem/RedeemPage'
 import { loadMeta, loadServiceHealth } from './lib/api'
+import { JoinPage, preloadJoinPage, ProductDetailPage } from './lib/preload'
 import { runViewTransition } from './lib/viewTransition'
 
-const ProductDetailPage = lazy(() => import('./features/redeem/ProductDetailPage').then((module) => ({ default: module.ProductDetailPage })))
-const JoinPage = lazy(() => import('./features/join/JoinPage').then((module) => ({ default: module.JoinPage })))
 
 // 构建元数据里的版本可能带或不带前缀 v，统一显示为 vX.Y.Z，避免出现 vv0.5.0；
 // 未注入版本的开发构建保留后端原值 dev，不强行加 v 前缀。
@@ -70,7 +69,7 @@ function Shell() {
         <nav className="top-navigation" aria-label="主导航">
           <NavLink to={currentPath.startsWith('/spaces/') ? `/spaces/${currentPath.split('/')[2]}` : '/'} end className={({ isActive }) => `nav-link ${isActive ? 'is-active' : ''}`}>交付门户</NavLink>
         </nav>
-        <NavLink to="/join" className={({ isActive }) => `join-link ${isActive ? 'is-active' : ''}`}><UserPlus size={15} aria-hidden="true" /><span>加入我们</span></NavLink>
+        <NavLink to="/join" onPointerEnter={preloadJoinPage} onFocus={preloadJoinPage} className={({ isActive }) => `join-link ${isActive ? 'is-active' : ''}`}><UserPlus size={15} aria-hidden="true" /><span>加入我们</span></NavLink>
         <ThemeControl storageKey="nover.theme" />
       </header>
       <main className="main-content" id="main" tabIndex={-1}>
@@ -80,8 +79,8 @@ function Shell() {
               <Route path="/" element={<RedeemPage />} />
               <Route path="/spaces/:spaceSlug" element={<RedeemPage />} />
               <Route path="/delivery" element={<DeliveryPage token={deliveryToken} onLogout={logout} />} />
-              <Route path="/products/:productID" element={<ProductDetailPage />} />
-              <Route path="/spaces/:spaceSlug/products/:productID" element={<ProductDetailPage />} />
+              <Route path="/products/:productID" element={<Suspense fallback={<ProductDetailSkeleton />}><ProductDetailPage /></Suspense>} />
+              <Route path="/spaces/:spaceSlug/products/:productID" element={<Suspense fallback={<ProductDetailSkeleton />}><ProductDetailPage /></Suspense>} />
               <Route path="/join" element={<JoinPage />} />
               <Route path="*" element={<RedeemPage />} />
             </Routes>
