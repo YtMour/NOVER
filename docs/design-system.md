@@ -126,10 +126,19 @@
 
 ## 6. 动效原则
 
-- 时长：微交互 150ms（边框/颜色）、控件 250ms、卡片与面板 320ms、路由内容 200–300ms；超过 400ms 视为异常。
-- 缓动：位移动画用 `cubic-bezier(.2,.7,.2,1)`，颜色用 `ease`；只动画 `transform`/`opacity`，禁止动画 `width/height/top/left`；不使用弹跳、抖动、自动轮播、视差。
-- 页面切换 `.page-motion` 保持 `min-height` 防止跳动；骨架/加载动画是唯一允许的无限动画。
-- 必须实现 `@media (prefers-reduced-motion: reduce)` 全局降级（两端已有），动画时长 `.01ms`、取消位移与缩放；降级后信息与状态仍完整。
+### 外观模式
+- 三态：`system`（跟随系统，默认）、`light`、`dark`；首屏由 `theme-init.js` / `console-theme-init.js` 在 React 之前应用，避免闪烁。
+- `system` 模式下监听 `prefers-color-scheme` 变化并实时切换；手动选择会持久化并覆盖系统，直到用户重新选择「跟随系统」。
+- 偏好键：用户端 `nover.theme`、控制台 `nover.console.theme`；`data-theme` 存解析后的 `light/dark`，`data-theme-preference` 存三态选择。
+- 主题切换对背景、文字、边框、阴影、填充/描边做 380ms 颜色过渡；只作用于颜色类属性，不触发布局。
+
+### 时长与缓动
+- Token：`--motion-fast: 160ms`、`--motion-base: 240ms`、`--motion-slow: 380ms`；缓动 `--ease-standard: cubic-bezier(.22,.61,.36,1)`、`--ease-emphasized: cubic-bezier(.2,.8,.2,1)`、`--ease-spring: cubic-bezier(.34,1.26,.64,1)`。
+- 微交互 160ms（边框/颜色）、控件与菜单 160–240ms、卡片与面板 320ms、路由内容 380ms；超过 400ms 视为异常。
+- 位移与缩放只用 `transform`/`opacity`；禁止动画 `width/height/top/left`；不使用抖动、视差或自动轮播。
+- `.page-motion` 按 `pathname` 重放 380ms 淡入上移；控制台视图切换对内容区执行 320ms 错峰淡入上移，标题、导航与健康条不参与。
+- 骨架/加载动画是唯一允许的无限动画。
+- 必须实现 `@media (prefers-reduced-motion: reduce)` 全局降级（两端已有）：动画时长 `.01ms`，关闭主题颜色过渡、菜单/命令面板动画与路由位移；降级后信息与状态仍完整。
 
 ## 7. 可访问性清单（逐项验收）
 

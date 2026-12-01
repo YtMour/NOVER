@@ -1,12 +1,12 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Moon, Server, Sun } from 'lucide-react'
+import { Server } from 'lucide-react'
 import { BrandMark } from './components/BrandMark'
+import { ThemeControl } from './components/ThemeControl'
 import { loadMeta, loadServiceHealth } from './lib/api'
 import { OPERATOR_PATH } from './lib/routes'
 
-type Theme = 'light' | 'dark'
 const AdminPage = lazy(() => import('./features/admin/AdminPage').then((module) => ({ default: module.AdminPage })))
 const AcceptInvitationPage = lazy(() => import('./features/admin/AcceptInvitationView').then((module) => ({ default: module.AcceptInvitationPage })))
 
@@ -18,25 +18,11 @@ function displayVersion(version?: string) {
   return version.startsWith('v') ? version : `v${version}`
 }
 
-function initialTheme(): Theme {
-  const saved = localStorage.getItem('nover.console.theme')
-  if (saved === 'light' || saved === 'dark') return saved
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-}
-
 export default function App() {
-  const [theme, setTheme] = useState<Theme>(initialTheme)
   const health = useQuery({ queryKey: ['console-service-health'], queryFn: loadServiceHealth, refetchInterval: 30_000, retry: false })
   // 顶栏版本只是展示增强：元数据请求失败时保留原有 API 连接状态，不显示版本。
   const meta = useQuery({ queryKey: ['console-meta'], queryFn: loadMeta, retry: false, staleTime: 5 * 60_000 })
   const apiVersion = displayVersion(meta.data?.version)
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    document.documentElement.style.colorScheme = theme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#111516' : '#f6f6f3')
-    localStorage.setItem('nover.console.theme', theme)
-  }, [theme])
 
   return <div className="console-shell">
     <SkipLink />
@@ -45,9 +31,7 @@ export default function App() {
       <div className="console-runtime">
         <span className={health.isError ? 'is-offline' : ''}><Server size={14} aria-hidden="true" />{health.isLoading ? '正在连接 API' : health.isError ? 'API 连接异常' : 'API 已连接'}</span>
         {apiVersion && <span className="console-api-version" title={`当前 API 版本 ${apiVersion}`} aria-label={`当前 API 版本 ${apiVersion}`}>API {apiVersion}</span>}
-        <button className="theme-toggle" type="button" aria-label={theme === 'dark' ? '切换到浅色模式' : '切换到暗色模式'} aria-pressed={theme === 'dark'} title={theme === 'dark' ? '切换到浅色模式' : '切换到暗色模式'} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}>
-          {theme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
-        </button>
+        <ThemeControl storageKey="nover.console.theme" />
       </div>
     </header>
     <main className="console-content" id="main" tabIndex={-1}>

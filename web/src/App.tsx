@@ -1,15 +1,15 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Moon, Sun, UserPlus } from 'lucide-react'
+import { UserPlus } from 'lucide-react'
 import { BrandMark } from './components/BrandMark'
 import { PageMotion } from './components/PageMotion'
 import { RouteLoading } from './components/Skeleton'
+import { ThemeControl } from './components/ThemeControl'
 import { DeliveryPage } from './features/delivery/DeliveryPage'
 import { RedeemPage } from './features/redeem/RedeemPage'
 import { loadMeta, loadServiceHealth } from './lib/api'
 
-type Theme = 'light' | 'dark'
 const ProductDetailPage = lazy(() => import('./features/redeem/ProductDetailPage').then((module) => ({ default: module.ProductDetailPage })))
 const JoinPage = lazy(() => import('./features/join/JoinPage').then((module) => ({ default: module.JoinPage })))
 
@@ -21,16 +21,9 @@ function displayVersion(version?: string) {
   return version.startsWith('v') ? version : `v${version}`
 }
 
-function resolveInitialTheme(): Theme {
-  const saved = localStorage.getItem('nover.theme')
-  if (saved === 'light' || saved === 'dark') return saved
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-}
-
 function Shell() {
   const navigate = useNavigate()
   const location = useLocation()
-  const [theme, setTheme] = useState<Theme>(resolveInitialTheme)
   const health = useQuery({ queryKey: ['service-health'], queryFn: loadServiceHealth, refetchInterval: 30_000, retry: false })
   // 版本信息只做展示增强：请求失败或字段缺失时页脚保持原样，绝不阻塞页面。
   const meta = useQuery({ queryKey: ['meta'], queryFn: loadMeta, retry: false, staleTime: 5 * 60_000 })
@@ -41,13 +34,6 @@ function Shell() {
   useEffect(() => {
     if (deliveryToken && currentPath === '/') navigate('/delivery', { replace: true })
   }, [currentPath, deliveryToken, navigate])
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    document.documentElement.style.colorScheme = theme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#111516' : '#f6f6f3')
-    localStorage.setItem('nover.theme', theme)
-  }, [theme])
 
   function logout() {
     sessionStorage.removeItem('nover.deliveryToken')
@@ -63,16 +49,7 @@ function Shell() {
           <NavLink to={currentPath.startsWith('/spaces/') ? `/spaces/${currentPath.split('/')[2]}` : '/'} end className={({ isActive }) => `nav-link ${isActive ? 'is-active' : ''}`}>交付门户</NavLink>
         </nav>
         <NavLink to="/join" className={({ isActive }) => `join-link ${isActive ? 'is-active' : ''}`}><UserPlus size={15} aria-hidden="true" /><span>加入我们</span></NavLink>
-        <button
-          className="theme-toggle"
-          type="button"
-          aria-label={theme === 'dark' ? '切换到浅色模式' : '切换到暗色模式'}
-          aria-pressed={theme === 'dark'}
-          title={theme === 'dark' ? '切换到浅色模式' : '切换到暗色模式'}
-          onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}
-        >
-          {theme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
-        </button>
+        <ThemeControl storageKey="nover.theme" />
       </header>
       <main className="main-content" id="main" tabIndex={-1}>
         <PageMotion>

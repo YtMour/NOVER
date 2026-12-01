@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ClipboardEvent, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
 import { AlertTriangle, Archive, Ban, BarChart3, Building2, Check, Clock3, Copy, Database, Download, Eye, FileUp, GitBranch, HandCoins, HardDrive, ImagePlus, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, PackagePlus, Pause, Plus, RefreshCw, RotateCcw, Save, ScrollText, Send, ServerCog, Settings2, ShieldCheck, TicketCheck, Trash2, UserCheck, UserCog, UsersRound, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, createProduct, createProductRelease, deleteDraftAsset, deleteProductImage, issueCodes, loadActivity, loadJoinApplications, loadOperatorSession, loadPlatformSettings, loadProductAssets, loadProductImageBlob, loadProductImages, loadProductReleases, loadProducts, loadSystemStatus, operatorLogin, operatorLoginMfa, reviewJoinApplication, revokeOperatorSession, savePlatformSettings, updateCodeAction, updateProduct, updateProductReleaseStatus, updateProductStatus, uploadAsset, uploadProductImage } from '../../lib/api'
@@ -107,6 +107,20 @@ export function AdminPage() {
     const target = routeHash(next, focus)
     if (window.location.hash !== target) window.location.hash = target
   }
+
+  const pageRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const page = pageRef.current
+    if (!page || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const animations = [...page.children]
+      .filter((node): node is HTMLElement => node instanceof HTMLElement)
+      .filter((node) => !node.matches('.delivery-title-row, .admin-view-tabs, .ops-health'))
+      .map((node, index) => node.animate(
+        [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'translateY(0)' }],
+        { duration: 320, delay: Math.min(index * 45, 180), easing: 'cubic-bezier(.22, .61, .36, 1)', fill: 'both' },
+      ))
+    return () => animations.forEach((animation) => animation.cancel())
+  }, [view])
 
   const selectedProduct = products.data?.items.find((item) => item.id === selectedId)
   const codesFocus = view === 'codes' ? focusId : ''
@@ -288,7 +302,7 @@ export function AdminPage() {
   }
 
   return (
-    <section className="admin-page">
+    <section className="admin-page" ref={pageRef}>
       <div className="delivery-title-row">
         <div>
           <div className="eyebrow"><span className="eyebrow-line" /> OPERATOR CONSOLE</div>

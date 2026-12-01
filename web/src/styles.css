@@ -4408,3 +4408,183 @@ p {
         transition: none;
     }
 }
+
+/* v0.10.3: 主题菜单与统一动效层 */
+:root {
+  --motion-fast: 160ms;
+  --motion-base: 240ms;
+  --motion-slow: 380ms;
+  --ease-standard: cubic-bezier(.22, .61, .36, 1);
+  --ease-emphasized: cubic-bezier(.2, .8, .2, 1);
+  --ease-spring: cubic-bezier(.34, 1.26, .64, 1);
+}
+
+.theme-control {
+  position: relative;
+  display: inline-flex;
+  margin-left: auto;
+}
+
+.theme-control .theme-toggle {
+  margin-left: 0;
+}
+
+.theme-toggle-icon {
+  display: grid;
+  place-items: center;
+  animation: theme-icon-in var(--motion-base) var(--ease-spring) both;
+}
+
+.theme-menu {
+  position: absolute;
+  top: calc(100% + 20px);
+  right: 0;
+  z-index: 90;
+  width: 216px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--white);
+  box-shadow: 0 18px 44px var(--shadow-color);
+  transform-origin: top right;
+  animation: theme-menu-in 180ms var(--ease-emphasized) both;
+}
+
+.theme-menu-title {
+  display: block;
+  padding: 6px 9px 5px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 620;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+.theme-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ink);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+
+.theme-menu button:hover {
+  background: var(--surface-muted);
+}
+
+.theme-menu button.is-selected {
+  background: var(--surface-muted);
+}
+
+.theme-menu button > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.theme-menu button.is-selected > svg {
+  color: var(--blue-action);
+}
+
+.theme-menu button > span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.theme-menu button strong {
+  font-size: 11px;
+  font-weight: 620;
+  line-height: 1.35;
+}
+
+.theme-menu button small {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.theme-menu-check {
+  margin-left: auto;
+  color: var(--blue-action);
+}
+
+@keyframes theme-menu-in {
+  from { opacity: 0; transform: translateY(-5px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes theme-icon-in {
+  from { opacity: 0; transform: rotate(-24deg) scale(.82); }
+  to { opacity: 1; transform: rotate(0) scale(1); }
+}
+
+/* 主题切换时只过渡颜色，避免布局与 transform 抖动 */
+html.theme-transitioning,
+html.theme-transitioning *,
+html.theme-transitioning *::before,
+html.theme-transitioning *::after {
+  transition:
+    background-color var(--motion-slow) var(--ease-standard),
+    color var(--motion-slow) var(--ease-standard),
+    border-color var(--motion-slow) var(--ease-standard),
+    box-shadow var(--motion-slow) var(--ease-standard),
+    fill var(--motion-slow) var(--ease-standard),
+    stroke var(--motion-slow) var(--ease-standard) !important;
+}
+
+/* 交互统一缓动，避免各处 150/250/320ms 混用造成节奏断裂 */
+.button,
+.icon-button,
+.text-icon-button,
+.theme-toggle,
+.admin-view-tabs button,
+.product-option,
+.nav-link,
+.join-link {
+  transition-timing-function: var(--ease-standard);
+}
+
+.command-overlay {
+  animation: motion-overlay-in 180ms ease both;
+}
+
+.command-dialog {
+  animation: motion-dialog-in 240ms var(--ease-emphasized) both;
+}
+
+.toast {
+  animation-timing-function: var(--ease-emphasized);
+}
+
+@keyframes motion-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes motion-dialog-in {
+  from { opacity: 0; transform: translateY(-8px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.theme-transitioning,
+  html.theme-transitioning *,
+  html.theme-transitioning *::before,
+  html.theme-transitioning *::after {
+    transition: none !important;
+  }
+
+  .theme-menu,
+  .theme-toggle-icon,
+  .command-overlay,
+  .command-dialog {
+    animation: none !important;
+  }
+}
