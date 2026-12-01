@@ -35,7 +35,9 @@ export function ProductDetailView({ product, preview = false, imageURLs, backTo 
 
   return (
     <section className={`product-detail-page ${preview ? 'product-detail-page--preview' : ''}`}>
-      {preview ? <span className="back-link"><ArrowLeft size={16} />返回商品目录</span> : <Link className="back-link" to={backTo}><ArrowLeft size={16} />返回商品目录</Link>}
+      <nav className="product-detail-nav" aria-label="商品导航">
+        {preview ? <span className="back-link"><ArrowLeft size={16} />返回商品目录</span> : <Link className="back-link" to={backTo}><ArrowLeft size={16} />返回商品目录</Link>}
+      </nav>
       <div className="product-detail-layout">
         <div className="product-detail-copy">
           <div className="eyebrow"><span className="eyebrow-line" /> PRODUCT DETAIL</div>

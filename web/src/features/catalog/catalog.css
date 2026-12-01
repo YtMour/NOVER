@@ -46,6 +46,8 @@
 
 .catalog-sort select {
     min-width: 92px;
+    align-self: stretch;
+    min-height: 40px;
     padding: 0;
     color: var(--ink);
     background: transparent;

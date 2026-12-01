@@ -284,7 +284,10 @@ a {
 }
 
 .brand-link {
-    text-decoration: none
+    min-height: 44px;
+    align-items: center;
+    text-decoration: none;
+    display: inline-flex
 }
 
 .brand-mark {
@@ -427,10 +430,10 @@ a {
     border-radius: 6px;
     align-items: center;
     gap: 7px;
-    min-height: 36px;
+    min-height: 44px;
     margin-left: auto;
-    padding: 0 11px;
-    font-size: 11px;
+    padding: 0 12px;
+    font-size: 12px;
     font-weight: 620;
     text-decoration: none;
     transition: color .25s, background-color .25s, border-color .25s, transform .25s cubic-bezier(.2, .7, .2, 1);
@@ -1098,6 +1101,21 @@ p {
 .product-detail-page {
     max-width: 1000px;
     margin: 0 auto
+}
+
+.product-detail-nav {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: clamp(20px, 2.4vw, 28px) 0 0
+}
+
+.product-detail-nav .back-link {
+    margin: 0
+}
+
+.product-detail-page--preview .product-detail-nav {
+    padding-top: 0
 }
 
 .back-link {
@@ -1896,7 +1914,7 @@ span.back-link:hover svg {
 
 .join-console-entry span {
     grid-column: 1;
-    font-size: 9px
+    font-size: 10px
 }
 
 .join-console-entry strong {
@@ -3431,6 +3449,8 @@ span.back-link:hover svg {
 .catalog-search input {
     flex: 1;
     min-width: 0;
+    align-self: stretch;
+    min-height: 40px;
     padding: 0;
     color: var(--ink);
     background: transparent;
@@ -4470,10 +4490,21 @@ span.back-link:hover svg {
   --ease-spring: cubic-bezier(.34, 1.26, .64, 1);
 }
 
+.theme-toggle {
+  position: relative;
+}
+
+.theme-toggle::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 9px;
+}
+
 .theme-control {
   position: relative;
   display: inline-flex;
-  margin-left: auto;
+  margin-left: 10px;
 }
 
 .theme-control .theme-toggle {

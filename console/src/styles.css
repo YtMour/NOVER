@@ -6176,7 +6176,7 @@ p {
 .theme-control {
   position: relative;
   display: inline-flex;
-  margin-left: auto;
+  margin-left: 10px;
 }
 
 .theme-control .theme-toggle {
@@ -6341,4 +6341,15 @@ html.theme-transitioning *::after {
   .command-dialog {
     animation: none !important;
   }
+}
+/* v0.10.5: 顶栏图标扩大命中区 */
+.theme-toggle {
+  position: relative;
+}
+
+.theme-toggle::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 9px;
 }
