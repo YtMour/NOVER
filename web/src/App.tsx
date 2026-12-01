@@ -9,6 +9,7 @@ import { ThemeControl } from './components/ThemeControl'
 import { DeliveryPage } from './features/delivery/DeliveryPage'
 import { RedeemPage } from './features/redeem/RedeemPage'
 import { loadMeta, loadServiceHealth } from './lib/api'
+import { runViewTransition } from './lib/viewTransition'
 
 const ProductDetailPage = lazy(() => import('./features/redeem/ProductDetailPage').then((module) => ({ default: module.ProductDetailPage })))
 const JoinPage = lazy(() => import('./features/join/JoinPage').then((module) => ({ default: module.JoinPage })))
@@ -34,6 +35,27 @@ function Shell() {
   useEffect(() => {
     if (deliveryToken && currentPath === '/') navigate('/delivery', { replace: true })
   }, [currentPath, deliveryToken, navigate])
+
+  useEffect(() => {
+    // Capture internal link clicks before React Router handles them, so route changes
+    // can run inside a View Transition while external/download links keep native behavior.
+    function handleClick(event: MouseEvent) {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      const target = event.target
+      if (!(target instanceof Element)) return
+      const anchor = target.closest('a')
+      if (!anchor || anchor.target === '_blank' || anchor.hasAttribute('download')) return
+      const href = anchor.getAttribute('href')
+      if (!href || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('tel:')) return
+      const url = new URL(anchor.href, window.location.href)
+      if (url.origin !== window.location.origin || url.pathname.startsWith('/api/')) return
+      if (url.pathname === location.pathname && url.search === location.search) return
+      event.preventDefault()
+      runViewTransition(() => navigate(url.pathname + url.search + url.hash))
+    }
+    document.addEventListener('click', handleClick, true)
+    return () => document.removeEventListener('click', handleClick, true)
+  }, [navigate, location.pathname, location.search])
 
   function logout() {
     sessionStorage.removeItem('nover.deliveryToken')

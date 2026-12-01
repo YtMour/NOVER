@@ -4670,3 +4670,63 @@ html.theme-transitioning *::after {
     animation: none !important;
   }
 }
+/* v0.10.6: SPA 页面视图过渡（共享元素只动主内容，顶栏保持稳定） */
+.main-content {
+  view-transition-name: nover-main;
+}
+
+.console-content {
+  view-transition-name: nover-console;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-group(nover-main),
+::view-transition-group(nover-console) {
+  animation-duration: 360ms;
+  animation-timing-function: var(--ease-standard);
+}
+
+::view-transition-old(nover-main),
+::view-transition-old(nover-console) {
+  animation: nover-view-out 240ms var(--ease-standard) both;
+}
+
+::view-transition-new(nover-main),
+::view-transition-new(nover-console) {
+  animation: nover-view-in 360ms var(--ease-standard) both;
+}
+
+@keyframes nover-view-out {
+  to {
+    opacity: 0;
+    transform: translateY(-8px) scale(.995);
+    filter: blur(1.5px);
+  }
+}
+
+@keyframes nover-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(nover-main),
+  ::view-transition-group(nover-console),
+  ::view-transition-old(nover-main),
+  ::view-transition-old(nover-console),
+  ::view-transition-new(nover-main),
+  ::view-transition-new(nover-console) {
+    animation: none !important;
+  }
+}

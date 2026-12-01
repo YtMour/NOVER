@@ -1,4 +1,4 @@
-﻿import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import { gsap } from 'gsap'
 
@@ -9,7 +9,8 @@ export function PageMotion({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const element = ref.current
-    if (!element || reduced) return
+    const viewTransition = document.documentElement.classList.contains('nover-view-transitioning')
+    if (!element || reduced || viewTransition) return
     const tween = gsap.fromTo(
       element,
       { autoAlpha: 0, y: 9 },

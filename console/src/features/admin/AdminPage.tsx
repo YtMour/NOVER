@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { AlertTriangle, Archive, Ban, BarChart3, Building2, Check, Clock3, Copy, Database, Download, Eye, FileUp, GitBranch, HandCoins, HardDrive, ImagePlus, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, PackagePlus, Pause, Plus, RefreshCw, RotateCcw, Save, ScrollText, Send, ServerCog, Settings2, ShieldCheck, TicketCheck, Trash2, UserCheck, UserCog, UsersRound, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, createProduct, createProductRelease, deleteDraftAsset, deleteProductImage, issueCodes, loadActivity, loadJoinApplications, loadOperatorSession, loadPlatformSettings, loadProductAssets, loadProductImageBlob, loadProductImages, loadProductReleases, loadProducts, loadSystemStatus, operatorLogin, operatorLoginMfa, reviewJoinApplication, revokeOperatorSession, savePlatformSettings, updateCodeAction, updateProduct, updateProductReleaseStatus, updateProductStatus, uploadAsset, uploadProductImage } from '../../lib/api'
@@ -21,6 +22,32 @@ import { describeError } from '../../lib/errors'
 
 const ADMIN_VIEWS = ['overview', 'products', 'codes', 'downloads', 'support', 'applications', 'members', 'settings', 'webhooks', 'account', 'audit'] as const
 type AdminView = (typeof ADMIN_VIEWS)[number]
+
+type ViewTransitionDocument = Document & {
+  startViewTransition?: (callback: () => void) => { finished: Promise<void> }
+}
+let consoleViewTransitionActive = false
+
+function runConsoleViewTransition(update: () => void) {
+  const doc = document as ViewTransitionDocument
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (!doc.startViewTransition || reduced || consoleViewTransitionActive) {
+    update()
+    return
+  }
+  consoleViewTransitionActive = true
+  try {
+    const transition = doc.startViewTransition(() => {
+      flushSync(update)
+    })
+    void transition.finished.finally(() => {
+      consoleViewTransitionActive = false
+    })
+  } catch {
+    consoleViewTransitionActive = false
+    update()
+  }
+}
 
 const ADMIN_VIEW_TITLES: Record<AdminView, string> = {
   overview: '数据总览',
@@ -102,16 +129,18 @@ export function AdminPage() {
   useEffect(() => () => { document.title = BASE_DOCUMENT_TITLE }, [])
 
   function navigateView(next: AdminView, focus = '') {
-    setView(next)
-    setFocusId(focus)
-    const target = routeHash(next, focus)
-    if (window.location.hash !== target) window.location.hash = target
+    runConsoleViewTransition(() => {
+      setView(next)
+      setFocusId(focus)
+      const target = routeHash(next, focus)
+      if (window.location.hash !== target) window.location.hash = target
+    })
   }
 
   const pageRef = useRef<HTMLElement>(null)
   useEffect(() => {
     const page = pageRef.current
-    if (!page || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    if (!page || consoleViewTransitionActive || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
     const animations = [...page.children]
       .filter((node): node is HTMLElement => node instanceof HTMLElement)
       .filter((node) => !node.matches('.delivery-title-row, .admin-view-tabs, .ops-health'))

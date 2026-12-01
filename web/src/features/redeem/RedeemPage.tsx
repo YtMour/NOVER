@@ -3,6 +3,7 @@ import { ArrowDown, ArrowRight, Download, KeyRound, ShieldCheck, ShoppingBag } f
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ApiError, loadPublicProducts, redeemCode } from '../../lib/api'
+import { runViewTransition } from '../../lib/viewTransition'
 import { StatusMessage } from '../../components/StatusMessage'
 import { useToast } from '../../components/Toast'
 import { CatalogSection } from '../catalog/CatalogSection'
@@ -19,7 +20,7 @@ export function RedeemPage() {
     onSuccess: ({ access_token }) => {
       sessionStorage.setItem('nover.deliveryToken', access_token)
       notify({ kind: 'success', message: '兑换成功，正在打开你的交付空间。' })
-      navigate('/delivery')
+      runViewTransition(() => navigate('/delivery'))
     },
     onError: (error: Error) => {
       // 网络异常是瞬时状态：走 toast（role=alert），表单内不再重复同一条 StatusMessage。
