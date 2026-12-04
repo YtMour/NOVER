@@ -538,6 +538,20 @@ GET /api/v1/cp-7f3c/analytics?days=30
 - `days` 仅接受 `7` / `30` / `90`，其他值 `400 invalid_window_days`；每日按 UTC 自然日分桶并补零。
 - 租户只来自运营会话；下载只统计 `download_events.result='STARTED'`，活跃权益为 `ACTIVE` 且未过期。
 
+系统状态存储块（v0.10.12）：
+
+```text
+GET /api/v1/cp-7f3c/system/status → storage: {
+  "path": "/var/lib/nover/files", "writable": true,
+  "used_bytes": 173, "asset_bytes": 173, "attachment_bytes": 0,
+  "soft_limit_bytes": 0, "usage_ratio": 0, "over_soft_limit": false
+}
+```
+
+- 用量跨租户汇总 `assets` 与 `support_ticket_attachments`；审计导出产物不计入。
+- `soft_limit_bytes=0` 表示未配置：`usage_ratio` 固定 0、`over_soft_limit` 恒为 false。
+- 软配额只做观测，上传接口不会因超限被拒绝。聚合失败时字节为 0 并额外返回 `storage_error`。
+
 ### 5.5 售后工单
 
 买家在交付页使用 `Authorization: Bearer <access_token>` 直接发起工单；租户、商品与权益全部由凭证推导，客户端不能指定。

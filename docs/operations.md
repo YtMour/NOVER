@@ -26,6 +26,7 @@ Compose 默认只绑定回环地址，公网部署必须在前面加 TLS 反向�
 | `ALLOWED_ORIGINS` | CORS 白名单 | 精确域名，逗号分隔 |
 | `OPERATOR_WEB_PATH` / `OPERATOR_API_PATH` | 非标路径 | 构建/启动时确定 |
 | `STORAGE_DIR` | 私有文件根目录 | 挂载持久卷 |
+| `STORAGE_SOFT_LIMIT_BYTES` | 存储软配额（字节） | 默认 0 不设限；只告警不阻断，建议取卷容量 80% |
 | `MAX_UPLOAD_BYTES` | 上传上限 | 与反向代理限制一致 |
 | `APP_VERSION` / `GIT_COMMIT` / `BUILD_TIME` | 构建元数据 | 发布流水线注入 |
 
@@ -144,7 +145,8 @@ docker compose up -d
 ## 7. 日志与可观测性- API 输出结构化 JSON 日志（`log/slog`），每请求一行：`request_id`、`method`、`path`、`route`、`status`、`bytes`、`duration_ms`、`ip`。
 - 每个响应带 `X-Request-Id`；错误响应同时带统一错误码。
 - `/healthz` 为进程存活，`/readyz` 为数据库就绪，`/api/v1/meta` 返回版本/提交/环境。
-- `GET /metrics` 提供 Prometheus 文本指标（请求计数、in-flight、运行时长、构建信息，以及 v0.10.11 的 Webhook 投递、审计导出、活跃权益、可兑换码 gauge）；公网部署应在反向代理限制访问。运营 gauge 每次抓取跨租户读 PostgreSQL，2s 超时，失败时 `nover_operational_metrics_ok 0` 且不影响 HTTP 指标。
+- `GET /metrics` 提供 Prometheus 文本指标（请求计数、in-flight、运行时长、构建信息，以及 v0.10.11 的 Webhook 投递、审计导出、活跃权益、可兑换码 gauge，v0.10.12 的存储用量/软配额 gauge）；公网部署应在反向代理限制访问。运营 gauge 每次抓取跨租户读 PostgreSQL，2s 超时，失败时 `nover_operational_metrics_ok 0` 且不影响 HTTP 指标。
+- 存储软配额 `STORAGE_SOFT_LIMIT_BYTES`（字节，默认 0=不设限）：只用于观测与告警，**不会阻断上传**。用量 = 交付文件 + 工单附件，跨租户；审计导出产物不计入（由 `maintenance` 清理）。建议设为卷容量的 80%，配合 `nover_storage_over_soft_limit == 1` 告警，再人工扩容或清理。
 - 健康检查请求不写访问日志，`/metrics` 抓取不计入指标自身。
 - 当前没有告警与追踪接入；生产化前应补 Prometheus/OpenTelemetry 或托管日志告警。
 

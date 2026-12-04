@@ -14,6 +14,9 @@ import { SupportPanel } from '../support/SupportPanel'
 import type { Asset } from '../../types'
 
 const DAY_MS = 86_400_000
+// C 线：临期与低额度提醒的阈值。只在「还没过期、还没用完」时出现，避免和已有状态重复。
+const EXPIRY_REMINDER_DAYS = 7
+const LOW_QUOTA_THRESHOLD = 2
 
 /** RedeemPage 兑换成功后通过 navigate state 传过来的兑换结果（只在一次跳转内有效）。 */
 type RedeemNavigationState = { redeemed?: boolean; product_id?: string }
@@ -50,6 +53,20 @@ function formatAccess(validUntil: string) {
   if (remaining <= 0) return { text: '已过期', expired: true }
   const days = Math.max(1, Math.ceil(remaining / DAY_MS))
   return { text: `可访问至 ${date.toLocaleDateString('zh-CN')}（还剩 ${days} 天）`, expired: false }
+}
+
+/** 剩余天数：解析失败或已过期都返回 null（提醒条不出现，过期状态由 access-state 负责）。 */
+function daysUntilExpiry(validUntil: string): number | null {
+  const date = new Date(validUntil)
+  if (Number.isNaN(date.getTime())) return null
+  const remaining = date.getTime() - Date.now()
+  if (remaining <= 0) return null
+  return Math.max(1, Math.ceil(remaining / DAY_MS))
+}
+
+function expiryDateText(validUntil: string) {
+  const date = new Date(validUntil)
+  return Number.isNaN(date.getTime()) ? validUntil : date.toLocaleDateString('zh-CN')
 }
 
 export function DeliveryPage({ token, onLogout }: { token: string; onLogout: () => void }) {
@@ -119,6 +136,15 @@ export function DeliveryPage({ token, onLogout }: { token: string; onLogout: () 
         : '有效访问期内，可获取起始版本及之后发布的更新文件。'
     : '此权益兼容通用文件与所有已发布版本。'
   const pendingAssetId = downloadMutation.isPending ? downloadMutation.variables : undefined
+  // 提醒条：临期（≤7 天）与低额度（≤2 次）合并成一条，二者都不满足时不渲染。
+  // 已过期 / 已用完走各自的状态样式与 StatusMessage，这里不重复。
+  const expiringDays = access.expired ? null : daysUntilExpiry(data.valid_until)
+  const expiringSoon = expiringDays !== null && expiringDays <= EXPIRY_REMINDER_DAYS
+  const lowQuota = remainingDownloads !== null && remainingDownloads > 0 && remainingDownloads <= LOW_QUOTA_THRESHOLD
+  const reminderText = [
+    expiringSoon ? `权益将在 ${expiringDays} 天后到期（${expiryDateText(data.valid_until)}）` : '',
+    lowQuota ? `仅剩 ${remainingDownloads} 次下载` : '',
+  ].filter(Boolean).join('；')
 
   return (
     <section className="delivery-page">
@@ -150,6 +176,12 @@ export function DeliveryPage({ token, onLogout }: { token: string; onLogout: () 
         <div className={`access-state${access.expired ? ' is-expired' : ''}`}><span className="state-dot" aria-hidden="true" /> <span>{access.text}</span></div>
         {maxDownloads !== null && <div className={`delivery-quota${downloadsExhausted ? ' is-exhausted' : ''}`}><ArrowDownToLine size={13} aria-hidden="true" /><span>下载额度 {downloadsUsed} / {maxDownloads}{downloadsExhausted ? '（已用完）' : `（剩余 ${remainingDownloads} 次）`}</span></div>}
       </section>
+
+      {reminderText && (
+        <div className="delivery-reminder">
+          <StatusMessage kind="info">{reminderText}</StatusMessage>
+        </div>
+      )}
 
       <section className={`delivery-version-panel${hasUpdate ? ' has-update' : ''}`} aria-label="版本权益">
         <div className="delivery-version-icon">{hasUpdate ? <Sparkles size={18} aria-hidden="true" /> : <GitBranch size={18} aria-hidden="true" />}</div>

@@ -2,6 +2,23 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.10.12] - 2026-12-04
+
+主题：本地存储可观测（不做 S3，无需外部依赖）。
+
+### 新增
+
+- `STORAGE_SOFT_LIMIT_BYTES` 环境变量（默认 0 = 不设限，负数/非法值启动失败）：**只观测、只告警，永不阻断上传**。
+- `/system/status` 的 `storage` 扩展为 `used_bytes`、`asset_bytes`、`attachment_bytes`、`soft_limit_bytes`、`usage_ratio`、`over_soft_limit`；用量来自交付文件与工单附件两张表，跨租户聚合，审计导出产物不计入（临时文件，由 maintenance 清理）。聚合失败时字节归零并附 `storage_error`，不影响其余状态。
+- `/metrics` 追加 `nover_storage_used_bytes`、`nover_storage_asset_bytes`、`nover_storage_attachment_bytes`、`nover_storage_soft_limit_bytes`、`nover_storage_usage_ratio`、`nover_storage_over_soft_limit`，与既有运营 gauge 共用 2s 超时与降级。
+- 控制台「部署设置 → 系统状态」显示已用大小、软配额百分比与用量条；超限时整卡转警示色并说明不会阻断上传；未设配额时显示「未设软配额」且不画条。
+
+### 新增（运营与买家）
+
+- 运营分析面板支持 7/30/90 天切换（`keepPreviousData`，切换不闪空），并可导出当前窗口 CSV（UTF-8 BOM，含 totals 与 Top 商品）。
+- 买家交付页新增合并提醒：权益 7 天内到期、剩余下载 ≤2 次时显示一条 `role="status"` 提示；已过期/额度耗尽的既有状态不重复。
+- 买家「下载记录」增加全部/成功/失败筛选（对齐 `STARTED`/`FAILED`），保留刷新、复制追踪码与分页，空态区分“没有记录”与“当前筛选无结果”。
+
 ## [0.10.11] - 2026-12-01
 
 主题：生产可观测性与运营分析。

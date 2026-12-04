@@ -44,10 +44,106 @@ func TestMetricsHandlerKeepsHTTPMetricsWhenSnapshotFails(t *testing.T) {
 		}
 	}
 	// A failed snapshot must not invent counts.
-	for _, unwanted := range []string{"nover_webhook_deliveries", "nover_entitlements_active", "nover_operational_metrics_ok 1"} {
+	for _, unwanted := range []string{"nover_webhook_deliveries", "nover_audit_exports", "nover_entitlements_active", "nover_storage_used_bytes", "nover_storage_asset_bytes", "nover_storage_attachment_bytes", "nover_storage_soft_limit_bytes", "nover_storage_usage_ratio", "nover_storage_over_soft_limit", "nover_operational_metrics_ok 1"} {
 		if strings.Contains(body, unwanted) {
 			t.Fatalf("failed snapshot emitted %q:\n%s", unwanted, body)
 		}
+	}
+}
+
+// TestRenderOperationalStorageGauges locks the storage series: the total is the
+// sum of the two file tables, the ratio is a 0-1 fraction, and the over-limit
+// flag stays 0 unless a soft limit is actually configured and exceeded.
+func TestRenderOperationalStorageGauges(t *testing.T) {
+	tests := []struct {
+		name     string
+		snapshot metricspkg.OperationalSnapshot
+		want     []string
+	}{
+		{
+			name: "usage under the soft limit",
+			snapshot: metricspkg.OperationalSnapshot{
+				StorageAssetBytes: 700, StorageAttachmentBytes: 300, StorageSoftLimitBytes: 2000,
+			},
+			want: []string{
+				"# TYPE nover_storage_used_bytes gauge",
+				"nover_storage_used_bytes 1000",
+				"nover_storage_asset_bytes 700",
+				"nover_storage_attachment_bytes 300",
+				"nover_storage_soft_limit_bytes 2000",
+				"nover_storage_usage_ratio 0.5000",
+				"nover_storage_over_soft_limit 0",
+			},
+		},
+		{
+			name: "usage over the soft limit caps the ratio and flags it",
+			snapshot: metricspkg.OperationalSnapshot{
+				StorageAssetBytes: 900, StorageAttachmentBytes: 600, StorageSoftLimitBytes: 1000,
+			},
+			want: []string{
+				"nover_storage_used_bytes 1500",
+				"nover_storage_usage_ratio 1.0000",
+				"nover_storage_over_soft_limit 1",
+			},
+		},
+		{
+			name: "no soft limit configured never reports a ratio or an overflow",
+			snapshot: metricspkg.OperationalSnapshot{
+				StorageAssetBytes: 4096, StorageAttachmentBytes: 0, StorageSoftLimitBytes: 0,
+			},
+			want: []string{
+				"nover_storage_used_bytes 4096",
+				"nover_storage_soft_limit_bytes 0",
+				"nover_storage_usage_ratio 0.0000",
+				"nover_storage_over_soft_limit 0",
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			output := metricspkg.RenderOperational(test.snapshot, true)
+			for _, want := range test.want {
+				if !strings.Contains(output, want) {
+					t.Fatalf("RenderOperational() missing %q:\n%s", want, output)
+				}
+			}
+			// The storage block is an operator rollup: no tenant or path label,
+			// because a per-tenant series would explode cardinality unread.
+			if strings.Contains(output, `tenant=`) || strings.Contains(output, `path=`) {
+				t.Fatalf("storage gauges must not carry a tenant or path label:\n%s", output)
+			}
+		})
+	}
+}
+
+// TestStorageRatioHelpers is the pure arithmetic behind both /metrics and
+// /system/status: a zero limit means "not configured" instead of a division by
+// zero, and the ratio never leaves the 0-1 range.
+func TestStorageRatioHelpers(t *testing.T) {
+	tests := []struct {
+		name      string
+		used      int64
+		limit     int64
+		wantRatio float64
+		wantOver  bool
+	}{
+		{name: "both zero", used: 0, limit: 0, wantRatio: 0, wantOver: false},
+		{name: "no limit configured", used: 1 << 40, limit: 0, wantRatio: 0, wantOver: false},
+		{name: "negative limit is treated as unset", used: 10, limit: -1, wantRatio: 0, wantOver: false},
+		{name: "empty volume", used: 0, limit: 100, wantRatio: 0, wantOver: false},
+		{name: "half full", used: 50, limit: 100, wantRatio: 0.5, wantOver: false},
+		{name: "exactly at the limit is not over", used: 100, limit: 100, wantRatio: 1, wantOver: false},
+		{name: "over the limit caps the ratio", used: 250, limit: 100, wantRatio: 1, wantOver: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := metricspkg.StorageUsageRatio(test.used, test.limit); got != test.wantRatio {
+				t.Fatalf("StorageUsageRatio(%d, %d) = %v, want %v", test.used, test.limit, got, test.wantRatio)
+			}
+			if got := metricspkg.StorageOverSoftLimit(test.used, test.limit); got != test.wantOver {
+				t.Fatalf("StorageOverSoftLimit(%d, %d) = %v, want %v", test.used, test.limit, got, test.wantOver)
+			}
+		})
 	}
 }
 

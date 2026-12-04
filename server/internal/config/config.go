@@ -23,6 +23,12 @@ type Config struct {
 	RefundWebhookSecret   []byte
 	StorageDir            string
 	MaxUploadBytes        int64
+	// StorageSoftLimitBytes is an observation-only quota for the private
+	// STORAGE_DIR volume (assets plus support-ticket attachments). Zero means
+	// "not configured": /system/status and /metrics still report the used bytes
+	// but the ratio stays 0 and nothing is ever over the limit. It never blocks
+	// an upload -- the platform only warns the operator.
+	StorageSoftLimitBytes int64
 	AllowedOrigins        []string
 	OperatorAPIPath       string
 	DefaultTenantName     string
@@ -109,6 +115,14 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("MAX_UPLOAD_BYTES must be a positive integer")
 	}
 	cfg.MaxUploadBytes = maxUpload
+	// Optional storage soft limit. A negative or non-numeric value must fail
+	// startup instead of silently disabling the warning: an operator who wrote
+	// a typo needs to know the quota is not being observed at all.
+	softLimit, err := strconv.ParseInt(env("STORAGE_SOFT_LIMIT_BYTES", "0"), 10, 64)
+	if err != nil || softLimit < 0 {
+		return Config{}, fmt.Errorf("STORAGE_SOFT_LIMIT_BYTES must be zero (disabled) or a positive integer")
+	}
+	cfg.StorageSoftLimitBytes = softLimit
 	return cfg, nil
 }
 

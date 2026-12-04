@@ -1,9 +1,9 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { AlertTriangle, Archive, Ban, BarChart3, Building2, Check, Clock3, Copy, Database, Download, Eye, FileUp, GitBranch, HandCoins, HardDrive, ImagePlus, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, PackagePlus, Pause, Plus, RefreshCw, RotateCcw, Save, ScrollText, Send, ServerCog, Settings2, ShieldCheck, TicketCheck, Trash2, UserCheck, UserCog, UsersRound, X } from 'lucide-react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, createProduct, createProductRelease, deleteDraftAsset, deleteProductImage, issueCodes, loadActivity, loadJoinApplications, loadOperatorSession, loadPlatformSettings, loadProductAssets, loadProductImageBlob, loadProductImages, loadProductReleases, loadProducts, loadSystemStatus, operatorLogin, operatorLoginMfa, reviewJoinApplication, revokeOperatorSession, savePlatformSettings, updateCodeAction, updateProduct, updateProductReleaseStatus, updateProductStatus, uploadAsset, uploadProductImage } from '../../lib/api'
-import { loadMerchantAnalytics } from '../../lib/apiAnalytics'
+import { analyticsCSVFilename, buildAnalyticsCSV, loadMerchantAnalytics, type AnalyticsWindowDays, type MerchantAnalytics } from '../../lib/apiAnalytics'
 import { CommandPalette } from '../../components/CommandPalette'
 import { OpsHealthStrip } from '../../components/OpsHealthStrip'
 import { StatusMessage } from '../../components/StatusMessage'
@@ -583,6 +583,47 @@ function formatLatency(latencyMs: number) {
   return `${latencyMs.toFixed(1)} ms`
 }
 
+// 存储用量：后端给字节数，这里只做 B/KB/MB/GB 换算；非有限值（旧版 API 未返回）按 0 处理。
+function formatStorageBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${units[unit]}`
+}
+
+function formatUsagePercent(percent: number) {
+  if (!Number.isFinite(percent) || percent <= 0) return '0%'
+  if (percent < 10) return `${percent.toFixed(1)}%`
+  return `${Math.round(percent)}%`
+}
+
+// 私有存储卡：可写性 + 用量（已用大小、软配额、占比）。
+// 软配额只是提示阈值：超限显示 warn 与只读警告，不会阻断上传；
+// soft_limit_bytes=0 表示未设软配额，此时不画用量条也不报错。
+function StorageUsageFact({ storage }: { storage: SystemStatus['storage'] }) {
+  const hasSoftLimit = Number.isFinite(storage.soft_limit_bytes) && storage.soft_limit_bytes > 0
+  const overSoftLimit = Boolean(storage.over_soft_limit)
+  const percent = hasSoftLimit && Number.isFinite(storage.usage_ratio) ? Math.max(0, storage.usage_ratio * 100) : 0
+  const state = !storage.writable || overSoftLimit ? 'system-status-fact--warn' : 'system-status-fact--ok'
+  return <article className={`system-status-fact ${state}`}>
+    <span><HardDrive size={13} aria-hidden="true" />私有存储</span>
+    <strong>{formatStorageBytes(storage.used_bytes)} 已用</strong>
+    <small>{hasSoftLimit ? `软配额 ${formatStorageBytes(storage.soft_limit_bytes)} · 已用 ${formatUsagePercent(percent)}` : '未设软配额'}</small>
+    {hasSoftLimit && <div className="system-status-usage" role="img" aria-label={`存储已用 ${formatUsagePercent(percent)}，软配额 ${formatStorageBytes(storage.soft_limit_bytes)}`}>
+      <i className={overSoftLimit ? 'system-status-usage-fill is-over' : 'system-status-usage-fill'} style={{ width: `${Math.min(100, Math.max(1, percent))}%` }} />
+    </div>}
+    <small>{storage.writable ? '可写入' : '不可写'} · 资产 {formatStorageBytes(storage.asset_bytes)} · 附件 {formatStorageBytes(storage.attachment_bytes)}</small>
+    {overSoftLimit && <small className="system-status-usage-warn">已超出软配额：只读警告，不会阻断上传</small>}
+    {storage.storage_error && <small className="system-status-usage-warn">用量统计暂时读不到，上面的 0 B 不代表真实占用</small>}
+    <small className="system-status-fact-path" title={storage.path}>{storage.path || '未配置存储路径'}</small>
+  </article>
+}
+
 function SystemStatusCard({ token }: { token: string }) {
   // 运行中 API 的状态：版本、数据库就绪与延迟、迁移计划、私有存储可写性。
   const status = useQuery({ queryKey: ['system-status', token], queryFn: () => loadSystemStatus(token), retry: false, refetchInterval: 60_000 })
@@ -624,11 +665,7 @@ function SystemStatusCard({ token }: { token: string }) {
           <strong>{data.database.migrations.applied} 个已应用</strong>
           <small>待应用 {data.database.migrations.pending} · 最新 {data.database.migrations.latest || '—'}</small>
         </article>
-        <article className={`system-status-fact ${data.storage.writable ? 'system-status-fact--ok' : 'system-status-fact--warn'}`}>
-          <span><HardDrive size={13} aria-hidden="true" />私有存储</span>
-          <strong>{data.storage.writable ? '可写入' : '不可写'}</strong>
-          <small title={data.storage.path}>{data.storage.path || '未配置存储路径'}</small>
-        </article>
+        <StorageUsageFact storage={data.storage} />
       </div>
       <p className="system-status-note">状态每 60 秒自动刷新；版本与迁移信息来自运行中的 API 构建，可能与页面静态资源版本不同步。</p>
     </>}
@@ -662,23 +699,77 @@ function AdminOverview({ token, products, summary, loading }: { token: string; p
   </section>
 }
 
-// 近 30 天运营分析面板：只展示后端 /analytics 的口径，失败时整块隐藏，
+// 分析窗口固定 7/30/90 天（后端只接受这三档），默认 30 天。
+const ANALYTICS_WINDOWS: AnalyticsWindowDays[] = [7, 30, 90]
+
+// 导出当前窗口的 daily/totals/top_products 为 CSV（带 UTF-8 BOM，Excel 直接可读）。
+function downloadAnalyticsCSV(data: MerchantAnalytics) {
+  const blob = new Blob([buildAnalyticsCSV(data)], { type: 'text/csv;charset=utf-8' })
+  const objectURL = URL.createObjectURL(blob)
+  try {
+    const anchor = document.createElement('a')
+    anchor.href = objectURL
+    anchor.download = analyticsCSVFilename(data)
+    anchor.rel = 'noopener'
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+  } finally {
+    URL.revokeObjectURL(objectURL)
+  }
+}
+
+// 运营分析面板：窗口 7/30/90 天切换，切换时用 placeholderData 保留上一份数据，
+// 不会闪空重排；数据来自后端 /analytics 口径，首次加载失败或无数据时整块隐藏，
 // 不影响「商品与交付总览」的加载与错误处理。
 function MerchantAnalyticsPanel({ token }: { token: string }) {
+  const [days, setDays] = useState<AnalyticsWindowDays>(30)
   const analytics = useQuery({
-    queryKey: ['merchant-analytics', token, 30],
-    queryFn: () => loadMerchantAnalytics(token, 30),
+    queryKey: ['merchant-analytics', token, days],
+    queryFn: () => loadMerchantAnalytics(token, days),
     enabled: token.length > 0,
     retry: false,
+    placeholderData: keepPreviousData,
   })
   if (!analytics.data) return null
   const data = analytics.data
+  const pendingWindow = analytics.isPlaceholderData || analytics.isFetching || days !== data.window_days
+  const exportable = data.daily.length > 0 || data.top_products.length > 0
   const peak = Math.max(1, ...data.daily.map((point) => Math.max(point.redemptions, point.downloads)))
   const topPeak = Math.max(1, ...data.top_products.map((item) => Math.max(item.redemptions, item.downloads)))
   const firstDay = data.daily[0]?.date ?? ''
   const lastDay = data.daily[data.daily.length - 1]?.date ?? ''
+  const expiringNote = data.expiring_codes ? `${data.expiring_codes} 个兑换码将在 ${data.expiring_within_days} 天内到期` : `${data.expiring_within_days} 天内没有待兑换码到期`
+  // 切窗口期间保留上一份数据，这里只补一句状态说明，避免用户以为数字没变。
+  const windowNote = !pendingWindow
+    ? `已统计 ${firstDay || '—'} 至 ${lastDay || '—'}`
+    : analytics.isError
+      ? `载入近 ${days} 天数据失败，当前显示近 ${data.window_days} 天结果`
+      : `正在载入近 ${days} 天数据，当前显示近 ${data.window_days} 天结果`
   return <section className="analytics-panel" aria-label={`近 ${data.window_days} 天运营分析`}>
-    <div className="overview-heading"><div><span className="section-kicker">MERCHANT ANALYTICS</span><h2>近 {data.window_days} 天运营分析</h2></div><span>{data.expiring_codes ? `${data.expiring_codes} 个兑换码将在 ${data.expiring_within_days} 天内到期` : `${data.expiring_within_days} 天内没有待兑换码到期`}</span></div>
+    <div className="overview-heading">
+      <div><span className="section-kicker">MERCHANT ANALYTICS</span><h2>近 {days} 天运营分析</h2></div>
+      <div className="analytics-controls">
+        <div className="analytics-window-group" role="group" aria-label="选择分析窗口">
+          {ANALYTICS_WINDOWS.map((option) => <button
+            key={option}
+            className={days === option ? 'analytics-window-button is-active' : 'analytics-window-button'}
+            type="button"
+            aria-pressed={days === option}
+            title={`查看近 ${option} 天数据`}
+            onClick={() => setDays(option)}
+          >{option} 天</button>)}
+        </div>
+        <button
+          className="button button-secondary button-small"
+          type="button"
+          title={exportable ? `导出近 ${data.window_days} 天数据为 CSV` : '当前窗口还没有可导出的数据'}
+          disabled={!exportable}
+          onClick={() => downloadAnalyticsCSV(data)}
+        ><Download size={14} aria-hidden="true" />导出 CSV</button>
+      </div>
+    </div>
+    <p className="analytics-note">{expiringNote} · {windowNote}</p>
     <div className="metric-grid">
       <article><TicketCheck size={17} aria-hidden="true" /><span>兑换数</span><strong>{data.totals.redemptions}</strong><small>窗口内完成兑换的凭证</small></article>
       <article><Download size={17} aria-hidden="true" /><span>下载数</span><strong>{data.totals.downloads}</strong><small>窗口内开始的文件下载</small></article>

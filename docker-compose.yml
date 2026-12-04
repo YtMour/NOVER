@@ -38,6 +38,8 @@ services:
       REFUND_WEBHOOK_SECRET: ${REFUND_WEBHOOK_SECRET:-}
       STORAGE_DIR: /var/lib/nover/files
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-524288000}
+      # 观测用软配额：只告警，不阻断上传；0 表示不设限。
+      STORAGE_SOFT_LIMIT_BYTES: ${STORAGE_SOFT_LIMIT_BYTES:-0}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:45173,http://localhost:46173}
       OPERATOR_API_PATH: ${OPERATOR_API_PATH:-cp-7f3c}
       DEFAULT_TENANT_NAME: ${DEFAULT_TENANT_NAME:-知屿默认空间}

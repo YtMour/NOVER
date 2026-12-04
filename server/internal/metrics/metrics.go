@@ -107,6 +107,40 @@ type OperationalSnapshot struct {
 	AuditExports         map[string]int64
 	EntitlementsActive   int64
 	RedeemCodesAvailable int64
+	// Storage bytes are cross-tenant SUM(size_bytes) over the two file tables:
+	// assets (delivery files) and support_ticket_attachments (ticket uploads).
+	// Audit export artifacts are excluded on purpose: they are transient
+	// background-job output that the maintenance command prunes, so counting
+	// them would make the gauge drift away from the volume an operator sizes.
+	StorageAssetBytes      int64
+	StorageAttachmentBytes int64
+	StorageSoftLimitBytes  int64
+}
+
+// StorageUsedBytes is the observed total of the private volume: assets plus
+// support-ticket attachments, across every tenant.
+func (s OperationalSnapshot) StorageUsedBytes() int64 {
+	return s.StorageAssetBytes + s.StorageAttachmentBytes
+}
+
+// StorageUsageRatio returns used/limit as a fraction capped at 1 so the value
+// stays a 0-1 gauge. A zero (or negative) soft limit means "not configured", so
+// the ratio is 0 instead of a division by zero.
+func StorageUsageRatio(usedBytes, softLimitBytes int64) float64 {
+	if softLimitBytes <= 0 || usedBytes <= 0 {
+		return 0
+	}
+	ratio := float64(usedBytes) / float64(softLimitBytes)
+	if ratio > 1 {
+		return 1
+	}
+	return ratio
+}
+
+// StorageOverSoftLimit reports whether a configured soft limit is exceeded. It
+// is observation only: callers warn, they never block an upload.
+func StorageOverSoftLimit(usedBytes, softLimitBytes int64) bool {
+	return softLimitBytes > 0 && usedBytes > softLimitBytes
 }
 
 // RenderOperational renders the operational gauges as Prometheus text. ok is
@@ -129,6 +163,22 @@ func RenderOperational(snapshot OperationalSnapshot, ok bool) string {
 		snapshot.EntitlementsActive)
 	writeValueGauge(&builder, "nover_redeem_codes_available", "Redeem codes still ASSIGNED and not yet expired across all tenants.",
 		snapshot.RedeemCodesAvailable)
+	// Storage observation. The soft limit is operator configuration, not a
+	// database fact, but it is emitted with the other gauges so one scrape
+	// carries both the usage and the threshold it is compared against.
+	usedBytes := snapshot.StorageUsedBytes()
+	writeValueGauge(&builder, "nover_storage_used_bytes", "Private-volume bytes used by delivery assets and support attachments across all tenants.",
+		usedBytes)
+	writeValueGauge(&builder, "nover_storage_asset_bytes", "Private-volume bytes held by delivery assets across all tenants.",
+		snapshot.StorageAssetBytes)
+	writeValueGauge(&builder, "nover_storage_attachment_bytes", "Private-volume bytes held by support-ticket attachments across all tenants.",
+		snapshot.StorageAttachmentBytes)
+	writeValueGauge(&builder, "nover_storage_soft_limit_bytes", "Configured storage soft limit in bytes; 0 means no soft limit is observed.",
+		snapshot.StorageSoftLimitBytes)
+	writeFloatGauge(&builder, "nover_storage_usage_ratio", "Storage used divided by the soft limit as a 0-1 fraction; 0 when no soft limit is configured.",
+		StorageUsageRatio(usedBytes, snapshot.StorageSoftLimitBytes))
+	writeFlagGauge(&builder, "nover_storage_over_soft_limit", "1 when storage usage exceeds the soft limit. Observation only: uploads are never blocked.",
+		StorageOverSoftLimit(usedBytes, snapshot.StorageSoftLimitBytes))
 	return builder.String()
 }
 
@@ -152,6 +202,24 @@ func writeValueGauge(builder *strings.Builder, name, help string, value int64) {
 	builder.WriteString("# HELP " + name + " " + help + "\n")
 	builder.WriteString("# TYPE " + name + " gauge\n")
 	builder.WriteString(fmt.Sprintf("%s %d\n", name, value))
+}
+
+// writeFloatGauge emits a fractional gauge rounded to 4 decimals: enough to
+// trend a storage ratio, and short enough to keep scrape diffs readable.
+func writeFloatGauge(builder *strings.Builder, name, help string, value float64) {
+	builder.WriteString("# HELP " + name + " " + help + "\n")
+	builder.WriteString("# TYPE " + name + " gauge\n")
+	builder.WriteString(name + " " + strconv.FormatFloat(value, 'f', 4, 64) + "\n")
+}
+
+// writeFlagGauge emits a 0/1 gauge so a dashboard rule reads 0 instead of "no
+// data" while the condition is false.
+func writeFlagGauge(builder *strings.Builder, name, help string, set bool) {
+	value := int64(0)
+	if set {
+		value = 1
+	}
+	writeValueGauge(builder, name, help, value)
 }
 
 func escape(value string) string {

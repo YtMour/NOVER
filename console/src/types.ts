@@ -303,6 +303,17 @@ export type SystemStatus = {
   storage: {
     path: string
     writable: boolean
+    // 存储用量（后端 A 线契约）：私有卷上资产与附件的字节数合计、软配额与占比。
+    // 软配额只是提示阈值，超限只做只读警告，不会阻断上传。
+    // 旧版 API 不返回这些字段时，展示层按 0/未设配额处理。
+    used_bytes: number
+    asset_bytes: number
+    attachment_bytes: number
+    soft_limit_bytes: number
+    usage_ratio: number
+    over_soft_limit: boolean
+    // 后端聚合 SUM 超时或失败时会带上这个标记，字节数此时为 0（不代表真的空）。
+    storage_error?: string
   }
   migrations_error?: string
 }

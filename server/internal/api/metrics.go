@@ -100,11 +100,28 @@ func (a *App) operationalSnapshot(ctx context.Context) (metricspkg.OperationalSn
 	if err != nil {
 		return metricspkg.OperationalSnapshot{}, fmt.Errorf("count available redeem codes: %w", err)
 	}
+	// Storage observation. SUM over BIGINT is NUMERIC in PostgreSQL, so the cast
+	// keeps the scan into int64 exact instead of relying on a numeric codec.
+	// Audit export artifacts are intentionally absent: they are transient
+	// background-job output pruned by the maintenance command.
+	assetBytes, err := a.countScalar(ctx,
+		`SELECT COALESCE(SUM(size_bytes), 0)::BIGINT FROM assets`)
+	if err != nil {
+		return metricspkg.OperationalSnapshot{}, fmt.Errorf("sum asset bytes: %w", err)
+	}
+	attachmentBytes, err := a.countScalar(ctx,
+		`SELECT COALESCE(SUM(size_bytes), 0)::BIGINT FROM support_ticket_attachments`)
+	if err != nil {
+		return metricspkg.OperationalSnapshot{}, fmt.Errorf("sum support attachment bytes: %w", err)
+	}
 	return metricspkg.OperationalSnapshot{
-		WebhookDeliveries:    seedStatusDefaults(webhookDeliveryStatuses, deliveries),
-		AuditExports:         seedStatusDefaults(auditExportStatuses, exports),
-		EntitlementsActive:   entitlementsActive,
-		RedeemCodesAvailable: redeemCodesAvailable,
+		WebhookDeliveries:      seedStatusDefaults(webhookDeliveryStatuses, deliveries),
+		AuditExports:           seedStatusDefaults(auditExportStatuses, exports),
+		EntitlementsActive:     entitlementsActive,
+		RedeemCodesAvailable:   redeemCodesAvailable,
+		StorageAssetBytes:      assetBytes,
+		StorageAttachmentBytes: attachmentBytes,
+		StorageSoftLimitBytes:  a.cfg.StorageSoftLimitBytes,
 	}, nil
 }
 

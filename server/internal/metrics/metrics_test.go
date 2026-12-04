@@ -91,7 +91,11 @@ func TestRenderOperationalFailureEmitsOnlyMarker(t *testing.T) {
 	if !strings.Contains(output, "nover_operational_metrics_ok 0") {
 		t.Fatalf("RenderOperational(false) missing failure marker:\n%s", output)
 	}
-	for _, unwanted := range []string{"nover_webhook_deliveries", "nover_audit_exports", "nover_entitlements_active", "nover_redeem_codes_available"} {
+	for _, unwanted := range []string{
+		"nover_webhook_deliveries", "nover_audit_exports", "nover_entitlements_active",
+		"nover_redeem_codes_available", "nover_storage_used_bytes", "nover_storage_usage_ratio",
+		"nover_storage_over_soft_limit",
+	} {
 		if strings.Contains(output, unwanted) {
 			t.Fatalf("failed snapshot must not emit %q:\n%s", unwanted, output)
 		}

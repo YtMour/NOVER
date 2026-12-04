@@ -6783,3 +6783,110 @@ html.theme-transitioning *::after {
     scroll-margin-top: 76px;
   }
 }
+
+/* v0.10.12: 分析窗口切换 / CSV 导出 / 私有存储用量。
+   只使用主题 token（--line/--surface-muted/--muted/--ink/--green/--coral），
+   浅色与深色两套主题都直接生效，无需单独覆盖。 */
+.analytics-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.analytics-window-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-muted);
+}
+
+.analytics-window-button {
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 620;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color .2s ease, border-color .2s ease;
+}
+
+.analytics-window-button:hover:not(.is-active) {
+  color: var(--ink);
+}
+
+.analytics-window-button.is-active {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.analytics-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.system-status-usage {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.system-status-usage-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--green);
+  transition: width .3s ease;
+}
+
+.system-status-usage-fill.is-over {
+  background: var(--coral);
+}
+
+.system-status-fact > .system-status-usage-warn {
+  color: var(--coral);
+  font-weight: 620;
+}
+
+.system-status-fact > .system-status-fact-path {
+  display: block;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 760px) {
+  .analytics-panel .overview-heading {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .analytics-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .analytics-window-button,
+  .system-status-usage-fill {
+    transition: none;
+  }
+}

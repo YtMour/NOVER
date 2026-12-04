@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { ArrowDownToLine, Clipboard, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { loadDownloadHistory } from '../../lib/apiDeliveryTrace'
@@ -14,6 +15,16 @@ const RESULT_LABELS: Record<string, string> = {
   FAILED: '下载失败',
 }
 
+// 结果筛选：取值就是后端 download_events.result 的真实枚举（assets.go 只写 STARTED / FAILED）。
+// 客户端过滤当前返回的这一页记录，不新增请求参数。
+const RESULT_FILTERS = [
+  { value: 'all', label: '全部' },
+  { value: 'STARTED', label: '成功' },
+  { value: 'FAILED', label: '失败' },
+] as const
+
+type ResultFilter = (typeof RESULT_FILTERS)[number]['value']
+
 function formatTime(value: string) {
   if (!value) return '未知时间'
   const date = new Date(value)
@@ -26,6 +37,7 @@ function resultLabel(result: string) {
 
 export function DeliveryTracePanel({ token }: { token: string }) {
   const { notify } = useToast()
+  const [filter, setFilter] = useState<ResultFilter>('all')
   const history = useQuery({
     queryKey: ['download-history', token],
     queryFn: () => loadDownloadHistory(token, 20),
@@ -34,6 +46,10 @@ export function DeliveryTracePanel({ token }: { token: string }) {
   })
   const items = history.data?.items ?? []
   const total = history.data?.total ?? items.length
+  const visibleItems = filter === 'all' ? items : items.filter((item) => item.result === filter)
+  // 服务端 total 可能大于本次拉取的条数：筛选只作用于当前列表，条数提示要说清楚。
+  const filterActive = filter !== 'all'
+  const fetchedAll = total <= items.length
 
   async function copyMarker(marker: string) {
     try {
@@ -67,15 +83,51 @@ export function DeliveryTracePanel({ token }: { token: string }) {
 
       {history.isError && <StatusMessage>{history.error.message}</StatusMessage>}
       {history.isLoading && <p className="loading-line" role="status">正在读取下载记录…</p>}
+      {!history.isLoading && !history.isError && items.length > 0 && (
+        <div className="trace-filter">
+          <div className="trace-filter-pills" role="group" aria-label="按下载结果筛选">
+            {RESULT_FILTERS.map((option) => {
+              const count = option.value === 'all' ? items.length : items.filter((item) => item.result === option.value).length
+              const active = filter === option.value
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  className={`trace-filter-pill${active ? ' is-active' : ''}`}
+                  aria-pressed={active}
+                  title={option.value === 'all' ? '显示全部下载记录' : `只显示${option.label}的下载记录（result=${option.value}）`}
+                  onClick={() => setFilter(option.value)}
+                >
+                  {option.label}<span className="trace-filter-count">{count}</span>
+                </button>
+              )
+            })}
+          </div>
+          {(filterActive || !fetchedAll) && (
+            <p className="trace-filter-status" role="status">
+              {filterActive
+                ? `当前筛选：${RESULT_FILTERS.find((option) => option.value === filter)?.label ?? ''} · ${visibleItems.length} 条${fetchedAll ? '' : `（只筛最近 ${items.length} 条，共 ${total} 条）`}`
+                : `只列最近 ${items.length} 条，共 ${total} 条；用下方筛选查看结果。`}
+            </p>
+          )}
+        </div>
+      )}
       {!history.isLoading && !history.isError && items.length === 0 && (
         <EmptyState
           title="还没有下载记录"
           description="生成下载链接并完成一次下载后，这里会显示追踪码与下载时间。"
         />
       )}
-      {items.length > 0 && (
+      {!history.isLoading && !history.isError && items.length > 0 && visibleItems.length === 0 && (
+        <EmptyState
+          title="当前筛选没有记录"
+          description={`最近 ${items.length} 条下载记录里没有「${RESULT_FILTERS.find((option) => option.value === filter)?.label ?? ''}」的结果，切回全部即可看到所有追踪码。`}
+          action={<button className="button button-secondary" type="button" onClick={() => setFilter('all')}>查看全部记录</button>}
+        />
+      )}
+      {visibleItems.length > 0 && (
         <div className="asset-list">
-          {items.map((item) => (
+          {visibleItems.map((item) => (
             <article className="asset-row" key={item.id}>
               <div className="asset-file-icon"><ArrowDownToLine size={19} strokeWidth={1.8} aria-hidden="true" /></div>
               <div className="asset-details">

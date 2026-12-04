@@ -4814,3 +4814,95 @@ html.theme-transitioning *::after {
     font-size: 12.5px;
   }
 }
+
+/* v0.11.x C 线：交付页到期/低额度提醒条 + 下载记录结果筛选。
+   只复用现有 token（--ink / --muted / --line / --white / --blue-action / --border-strong），
+   深浅色跟随 [data-theme]，390px 下胶囊换行、不横向滚动。 */
+.delivery-reminder {
+  margin: 14px 0 0;
+}
+
+.delivery-reminder .status-message {
+  margin: 0;
+}
+
+.trace-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+  margin: 0 0 14px;
+}
+
+.trace-filter-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.trace-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 11px;
+  color: var(--muted);
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color .2s, background-color .2s, border-color .2s;
+}
+
+.trace-filter-pill:hover {
+  color: var(--ink);
+  border-color: var(--border-strong);
+}
+
+.trace-filter-pill:focus-visible {
+  outline: 2px solid var(--blue-action);
+  outline-offset: 2px;
+}
+
+.trace-filter-pill.is-active {
+  color: var(--white);
+  background: var(--blue-action);
+  border-color: var(--blue-action);
+}
+
+.trace-filter-count {
+  font-variant-numeric: tabular-nums;
+  opacity: .72;
+}
+
+.trace-filter-status {
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+@media (max-width: 420px) {
+  .delivery-reminder .status-message {
+    font-size: 11.5px;
+  }
+
+  .trace-filter {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .trace-filter-pill {
+    min-height: 28px;
+    padding: 0 9px;
+  }
+}
