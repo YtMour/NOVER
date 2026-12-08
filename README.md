@@ -1,106 +1,108 @@
-![NOVER 知屿](docs/assets/brand-banner.jpg)
+<div align="center">
+
+<img src="docs/assets/brand-banner.jpg" width="760" alt="NOVER" />
 
 # 知屿 NOVER
 
-**一个安静、可靠的数字产品交付空间。**
+**卖出去之后，剩下的交给它。**
 
-你在闲鱼、独立站或私域把数字产品卖出去，剩下的交给 NOVER：
-发一串兑换码，买家自己来领文件、看更新、提售后，你只管发货和回复。
+数字产品交付空间 · 兑换码入场 · 私有下载 · 版本更新 · 售后与退款
 
-不用建网盘、不用手动发压缩包、不用在聊天记录里翻谁买过什么。
+[![Version](https://img.shields.io/badge/version-0.10.13-17191c)](CHANGELOG.md)
+[![License](https://img.shields.io/badge/license-Apache--2.0-5b7085)](LICENSE)
+[![Docker](https://img.shields.io/badge/docker%20compose-ready-a7b9cb)](docker-compose.yml)
+[![Self-hosted](https://img.shields.io/badge/self--hosted-yes-d9dde2)](docs/operations.md)
+
+</div>
 
 ---
 
-## 它长什么样
+你在闲鱼、独立站或私域卖数字产品——源码、模板、字体、素材、插件。
+成交之后，你要发文件、记谁买过、处理更新、应付售后和退款。
 
-买家打开是一个干净的目录和兑换入口：
+**NOVER 把这一段接过去**：发货一串兑换码，买家自己来领；文件不公开、下载有记录、退款即收权。
 
 ![买家首页](docs/assets/storefront-home.jpg)
 
-你也有一间自己的店：`/spaces/你的空间名`，只展示你的商品。
+## 为什么好用
 
-![商品详情](docs/assets/storefront-product.jpg)
+- 🎟️ **一串码就是门票** — 买家点链接自动填码，不用手抄 26 位字符
+- 🔒 **文件不裸奔** — 私有存储 + 5 分钟短链接，每次下载留追踪码
+- 🔄 **更新不用重发** — 新版本发布，有效期内买家自己就能拿到
+- ↩️ **退款立刻收权** — 手工退款或外部平台回调，权限同步失效
+- 💬 **售后有据可查** — 工单、回复、附件、SLA 都在同一个地方
+- 📊 **看得见在发生什么** — 兑换、下载、退款、热门商品、临期兑换码
 
-后台是另一套独立界面，商品、兑换码、下载记录、工单、数据都在这里：
-
-![运营总览](docs/assets/console-overview.jpg)
-
----
-
-## 三步开始交付
-
-![交付流程](docs/assets/delivery-flow.jpg)
-
-1. **建商品**：填名称、简介、上传效果图，建一个版本，把文件传上去，发布。
-2. **发兑换码**：按商品签发，发给买家；买家点链接就能兑换。
-3. **交付与售后**：买家在专属空间下载文件、查看更新；有问题直接开工单，你在这里回复。
-
-兑换码可以随时暂停、恢复、撤销或退款；退款会立刻收回下载权限。
-
----
-
-## 它替你处理的小事
-
-- 兑换链接点开就填好码，不用买家手抄 26 位字符。
-- 文件不公开，下载走 5 分钟短链接，每次下载都有记录和追踪码。
-- 新版本发布后，老买家在有效期内能直接拿到更新。
-- 权益快到期、下载次数快用完，页面会提醒买家。
-- 后台首页能看到最近 7/30/90 天卖了多少、谁在下载、哪个商品最受欢迎。
-- 出站 Webhook：有人退款、有人开工单，自动通知你的其他系统。
-- 存储快满了、Webhook 一直失败、工单超时，后台顶部会亮提醒。
-
----
-
-## 本地跑起来
-
-需要 Docker。把 `.env.example` 复制成 `.env`，然后：
+## 三分钟跑起来
 
 ```bash
-docker compose up --build
+git clone https://github.com/YtMour/NOVER.git && cd NOVER
+cp .env.example .env
+docker compose up -d --build
 ```
 
 | 打开 | 地址 |
 | --- | --- |
-| 买家端 | http://localhost:45173 |
-| 运营后台 | http://localhost:46173/ops-7f3c |
-| 接口 | http://localhost:48080 |
+| 🛍️ 买家端 | http://localhost:45173 |
+| ⚙️ 运营后台 | http://localhost:46173/ops-7f3c |
+| 🔌 接口 | http://localhost:48080 |
 
-开发环境账号密码都是 `admin`，第一次启动会自动建好默认空间。
+默认账号 `admin` / `admin`，首次启动自动创建默认空间。
 
-> 正式部署前请替换示例密钥、开启 HTTPS 和两步验证。具体步骤见 [运维手册](docs/operations.md)。
+> 正式部署前请替换示例密钥、启用 HTTPS 与两步验证，详见[运维手册](docs/operations.md)。
 
----
+<details>
+<summary><b>更多界面</b>（商品页 / 后台总览）</summary>
 
-## 适合谁
+<br />
 
-- 独立开发者 / 小团队：卖源码、模板、字体、素材、插件，想省掉交付环节的琐事。
-- 有一定销量的卖家：需要一个买家能自助查询、你自己能追溯的地方。
-- 自托管偏好者：数据在自己服务器上，不依赖第三方平台。
+![商品详情](docs/assets/storefront-product.jpg)
 
-**不适合**：想在站内直接收款、需要购物车或多商户分账的场景。NOVER 只做「成交之后」那一段。
+![运营总览](docs/assets/console-overview.jpg)
 
----
+</details>
 
-## 想深入一点
+## 它适合谁
 
-| 你可能想找 | 去哪看 |
+独立开发者、小团队、有稳定销量但不想自建交付系统的卖家。
+**不适合**想站内收款、购物车或多商户分账的场景——NOVER 只做「成交之后」。
+
+## 技术栈
+
+<details>
+<summary>展开查看</summary>
+
+<br />
+
+| 层 | 技术 |
 | --- | --- |
-| 整体设计与边界 | [产品定义](docs/product-definition.md) |
-| 自己改代码 | [开发指南](docs/development.md) · [智能体指南](AGENTS.md) |
-| 部署、备份、升级 | [运维手册](docs/operations.md) · [升级指南](docs/upgrade.md) |
-| 接口对接 | [API 说明](docs/api.md) |
-| 告警与监控 | [告警手册](docs/alerting.md) |
-| 界面与设计规范 | [设计系统](docs/design-system.md) |
-| 下一步要做什么 | [迭代路线](docs/roadmap.md) · [CHANGELOG](CHANGELOG.md) |
+| 买家端 | React 19 · TypeScript · Vite · Tailwind 4 |
+| 运营后台 | 同栈，独立构建与端口 |
+| 服务端 | Go 1.24 · chi · pgx |
+| 数据 | PostgreSQL 17 |
+| 部署 | Docker Compose（单机自托管） |
 
-技术栈一句话：React + TypeScript 两个前端（买家端 / 后台），Go + PostgreSQL 后端，Docker Compose 一键起。
+仓库结构：`web/` 买家端 · `console/` 运营后台 · `server/` API 与迁移 · `scripts/` 验证与运维 · `docs/` 文档。
 
----
+</details>
 
-## 说明
+## 文档
 
-- 仓库里只有平台代码和示例数据。你卖的文件、兑换码、密钥、订单都在你自己的部署里，不会进 Git。
-- 开源协议：Apache License 2.0。
-- 当前版本 `0.10.13`。
+[产品定义](docs/product-definition.md) ·
+[开发指南](docs/development.md) ·
+[部署运维](docs/operations.md) ·
+[接口说明](docs/api.md) ·
+[告警监控](docs/alerting.md) ·
+[设计系统](docs/design-system.md) ·
+[迭代路线](docs/roadmap.md) ·
+[变更记录](CHANGELOG.md)
 
-<p align="center"><sub>知屿 NOVER · 一次购买，获得清晰、可追踪的数字交付。</sub></p>
+## 参与
+
+欢迎 issue 和 PR。改动前请读 [AGENTS.md](AGENTS.md)（关键不变量与验证命令）。
+
+仓库只包含平台代码与示例数据；售卖的源文件、兑换码、密钥、订单永远不会进 Git。
+
+Apache License 2.0 · Made with care for people who ship.
+
+<div align="center"><sub>知屿 NOVER · 一次购买，获得清晰、可追踪的数字交付。</sub></div>
