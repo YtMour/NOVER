@@ -2,6 +2,21 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.10.15] - 2026-12-08
+
+主题：统一确认弹层与视觉冒烟。
+
+### 新增
+
+- **统一确认弹层**：`ConfirmProvider` + `useConfirm()` 替换控制台全部 12 处 `window.confirm`（删除端点/效果图/草稿文件、撤销兑换码与邀请、归档商品、轮换密钥、撤销会话、强制 MFA、批量重放）。弹层带标题、影响说明、要点列表与「取消 / 确认」，危险操作默认聚焦「取消」，支持 `Esc` 与遮罩关闭并把焦点还给触发按钮；移动端为底部抽屉。
+- **视觉冒烟 `scripts/qa/visual-smoke.mjs`**：playwright-core + 本机 Chrome，覆盖买家端 3 个页面与后台 11 个视图 × 3 个宽度 × 明暗两套主题，共 84 个组合。断言：无浏览器默认按钮、无横向溢出、无 `undefined/NaN/Invalid Date` 文案、无 console 异常、控件视觉高度 ≥28px。`--screenshots` 输出截图与 `report.json`。
+- npm 脚本 `qa:visual` / `qa:visual:shots`；CI 新增 `visual` job（安装 Chrome → 起服务栈 → 取运营令牌 → 跑冒烟）。
+
+### 修复（冒烟首跑发现）
+
+- `.text-icon-button` 只有文字行高 15px、`.ops-health` 告警 chip 26px：补到 28px（窄屏 32px），并用伪元素把命中区扩到 40px。
+- 部署设置页在 390px 下横向溢出 2px：收紧存储路径与用量条的换行。
+
 ## [0.10.14] - 2026-12-08
 
 主题：买家找回入口与商品图片排序。

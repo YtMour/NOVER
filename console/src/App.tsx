@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Server } from 'lucide-react'
 import { BrandMark } from './components/BrandMark'
+import { ConfirmProvider } from './components/ConfirmDialog'
 import { ThemeControl } from './components/ThemeControl'
 import { loadMeta, loadServiceHealth } from './lib/api'
 import { OPERATOR_PATH } from './lib/routes'
@@ -24,7 +25,7 @@ export default function App() {
   const meta = useQuery({ queryKey: ['console-meta'], queryFn: loadMeta, retry: false, staleTime: 5 * 60_000 })
   const apiVersion = displayVersion(meta.data?.version)
 
-  return <div className="console-shell">
+  return <ConfirmProvider><div className="console-shell">
     <SkipLink />
     <header className="console-topbar">
       <div className="console-brand"><BrandMark /><span>运营控制台</span></div>
@@ -44,7 +45,7 @@ export default function App() {
         </Routes>
       </Suspense>
     </main>
-  </div>
+  </div></ConfirmProvider>
 }
 
 function SkipLink() {

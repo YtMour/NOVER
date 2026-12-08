@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, KeyRound, Link2, Pause, Plus, RefreshCw, RotateCcw, ShieldCheck, UserCheck, UserPlus, X } from 'lucide-react'
 import { StatusMessage } from '../../components/StatusMessage'
 import { SkeletonRows } from '../../components/Skeleton'
+import { useConfirm } from '../../components/ConfirmDialog'
 import { useToast } from '../../components/Toast'
+import { confirmThen } from '../../lib/confirmThen'
 import {
   createMemberInvitation,
   createMemberPasswordReset,
@@ -51,6 +53,7 @@ function memberStatusLabel(status: TenantMember['status']) {
 }
 
 export function MembersAdminView({ token, session, canManage }: { token: string; session: OperatorSession; canManage: boolean }) {
+  const confirm = useConfirm()
   const toast = useToast()
   const queryClient = useQueryClient()
   const members = useQuery({ queryKey: ['tenant-members', token], queryFn: () => loadTenantMembers(token), retry: false })
@@ -173,7 +176,12 @@ export function MembersAdminView({ token, session, canManage }: { token: string;
   }
 
   function askRevokeInvitation(invitation: MemberInvitation) {
-    if (window.confirm(`撤销发给 ${invitation.display_name}（@${invitation.username}）的待处理邀请？链接将立即失效。`)) revokeInvitationMutation.mutate(invitation.id)
+    confirmThen(confirm, {
+      title: `撤销发给 ${invitation.display_name} 的邀请？`,
+      description: `一次性链接将立即失效，@${invitation.username} 无法再用它设置密码。`,
+      confirmLabel: '撤销邀请',
+      tone: 'danger',
+    }, () => revokeInvitationMutation.mutate(invitation.id))
   }
 
   return <section className="members-admin-view">

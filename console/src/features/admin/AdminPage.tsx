@@ -8,7 +8,9 @@ import { CommandPalette } from '../../components/CommandPalette'
 import { OpsHealthStrip } from '../../components/OpsHealthStrip'
 import { StatusMessage } from '../../components/StatusMessage'
 import { SkeletonLines, SkeletonRows } from '../../components/Skeleton'
+import { useConfirm } from '../../components/ConfirmDialog'
 import { useToast } from '../../components/Toast'
+import { confirmThen } from '../../lib/confirmThen'
 import { ProductDetailView } from '../redeem/ProductDetailView'
 import type { AdminActivity, AdminActivitySummary, CodeAction, JoinApplication, OperatorLoginMfaChallenge, OperatorLoginSuccess, PlatformSettings, Product, ProductDraftInput, ProductImage, ProductRelease, ProductUpdatePolicy, SystemStatus } from '../../types'
 import { lazyWithPreload } from '../../lib/lazyWithPreload'
@@ -103,6 +105,7 @@ function routeHash(view: AdminView, focus: string) {
 }
 
 export function AdminPage() {
+  const confirm = useConfirm()
   const toast = useToast()
   const [adminToken, setAdminToken] = useState(() => sessionStorage.getItem('nover.operatorToken') ?? '')
   const [username, setUsername] = useState('admin')
@@ -265,8 +268,17 @@ export function AdminPage() {
 
   function runBulkAction(action: CodeAction) {
     if (!selectedCodeIds.length || bulkMutation.isPending) return
-    if (action === 'REVOKE' && !window.confirm(`撤销选中的 ${selectedCodeIds.length} 个兑换码？已生成的交付权限也会立即失效。`)) return
-    bulkMutation.mutate({ action })
+    if (action !== 'REVOKE') {
+      bulkMutation.mutate({ action })
+      return
+    }
+    confirmThen(confirm, {
+      title: `撤销选中的 ${selectedCodeIds.length} 个兑换码？`,
+      description: '已生成的交付权限会立即失效，买家将无法继续下载。',
+      details: ['已兑换的权益会转为已撤销', '跳过原因会在完成后逐条列出'],
+      confirmLabel: '撤销',
+      tone: 'danger',
+    }, () => bulkMutation.mutate({ action }))
   }
 
   function completeLogin(result: OperatorLoginSuccess) {
@@ -896,6 +908,7 @@ function MerchantAnalyticsPanel({ token }: { token: string }) {
 }
 
 function ActivityRow({ item, token, canManage, selectable, checked, onToggle, onChanged, onError }: { item: AdminActivity; token: string; canManage: boolean; selectable?: boolean; checked?: boolean; onToggle?: (codeId: string) => void; onChanged: (message: string) => void; onError: (error: Error) => void }) {
+  const confirm = useConfirm()
   const mutation = useMutation({
     mutationFn: (input: { action: CodeAction; reason?: string }) => updateCodeAction(token, item.code_id, input.action, input.reason),
     onSuccess: (_result, input) => onChanged(input.action === 'REFUND' ? `凭证尾号 ${item.code_suffix} 已完成退款，交付权益已失效。` : '兑换凭证状态已更新。'),
@@ -904,7 +917,12 @@ function ActivityRow({ item, token, canManage, selectable, checked, onToggle, on
   const suspended = item.code_status === 'SUSPENDED'
   const terminal = ['REVOKED', 'REFUNDED', 'EXPIRED'].includes(item.code_status)
   function revoke() {
-    if (window.confirm(`撤销凭证尾号 ${item.code_suffix}？已生成的交付权限也会立即失效。`)) mutation.mutate({ action: 'REVOKE' })
+    confirmThen(confirm, {
+      title: `撤销凭证尾号 ${item.code_suffix}？`,
+      description: '已生成的交付权限会立即失效，买家将无法继续下载。',
+      confirmLabel: '撤销',
+      tone: 'danger',
+    }, () => mutation.mutate({ action: 'REVOKE' }))
   }
   function refund() {
     const reason = window.prompt(`为凭证尾号 ${item.code_suffix} 办理退款？可填写退款原因（留空表示不填写）。`)
@@ -1024,6 +1042,7 @@ function productProfileForm(product?: Product): ProductProfileForm {
 }
 
 function ProductEditor({ token, product, isCreating, onSaved, onNotice, onError }: { token: string; product?: Product; isCreating: boolean; onSaved: (product: Product) => Promise<void>; onNotice: (message: string) => void; onError: (error: Error) => void }) {
+  const confirm = useConfirm()
   const queryClient = useQueryClient()
   const [name, setName] = useState(product?.name ?? '')
   const [description, setDescription] = useState(product?.description ?? '')
@@ -1131,7 +1150,14 @@ function ProductEditor({ token, product, isCreating, onSaved, onNotice, onError 
   }
 
   function archiveProduct() {
-    if (product && window.confirm(`归档商品「${product.name}」？归档后将停止公开展示，并暂停新增素材与兑换码。`)) mutation.mutate('ARCHIVED')
+    if (!product) return
+    confirmThen(confirm, {
+      title: `归档商品「${product.name}」？`,
+      description: '归档后停止公开展示，并暂停新增素材与兑换码。',
+      details: ['已售出的权益不受影响，买家仍可下载', '可随时在商品状态里恢复'],
+      confirmLabel: '归档',
+      tone: 'danger',
+    }, () => mutation.mutate('ARCHIVED'))
   }
 
   function pasteDetailImage(event: ClipboardEvent<HTMLTextAreaElement>) {
@@ -1220,6 +1246,7 @@ function usePrivateProductImageURLs(token: string, productId: string, images: Pr
 }
 
 function AssetUpload({ token, productId, enabled, onUploaded, onError }: { token: string; productId: string; enabled: boolean; onUploaded: () => Promise<void> | void; onError: (error: Error) => void }) {
+  const confirm = useConfirm()
   const [file, setFile] = useState<File | null>(null)
   const [releaseId, setReleaseId] = useState('')
   const queryClient = useQueryClient()
@@ -1246,7 +1273,7 @@ function AssetUpload({ token, productId, enabled, onUploaded, onError }: { token
     </form><div className="asset-list-header"><strong>已上传文件</strong><span>{assets.data?.items.length ?? 0} 个</span></div>
     {assets.isLoading ? <p className="field-note">正在读取文件…</p> : assets.isError ? <StatusMessage>{assets.error.message}</StatusMessage> : assets.data?.items.length ? <div className="asset-list">{assets.data.items.map((item) => {
       const status = releases.data?.items.find((release) => release.id === item.release_id)?.status
-      return <div className="asset-list-row" key={item.id}><div><strong title={item.file_name}>{item.file_name}</strong><span>{item.release_version || '历史交付'} · {(item.size_bytes / 1024 / 1024).toFixed(2)} MB · SHA-256 {item.sha256.slice(0, 12)}…</span></div>{status === 'DRAFT' ? <button className="icon-button icon-button--small icon-button--danger" type="button" title="删除草稿文件" aria-label={`删除草稿文件 ${item.file_name}`} disabled={deleteMutation.isPending} onClick={() => { if (window.confirm(`删除草稿文件「${item.file_name}」？`)) deleteMutation.mutate(item.id) }}><Trash2 size={15} aria-hidden="true" /></button> : <span className="asset-locked-label"><LockKeyhole size={13} />{status === 'PUBLISHED' ? '已发布' : '只读'}</span>}</div>
+      return <div className="asset-list-row" key={item.id}><div><strong title={item.file_name}>{item.file_name}</strong><span>{item.release_version || '历史交付'} · {(item.size_bytes / 1024 / 1024).toFixed(2)} MB · SHA-256 {item.sha256.slice(0, 12)}…</span></div>{status === 'DRAFT' ? <button className="icon-button icon-button--small icon-button--danger" type="button" title="删除草稿文件" aria-label={`删除草稿文件 ${item.file_name}`} disabled={deleteMutation.isPending} onClick={() => confirmThen(confirm, { title: `删除草稿文件「${item.file_name}」？`, description: '草稿文件删除后需要重新上传；已发布版本的文件不受影响。', confirmLabel: '删除', tone: 'danger' }, () => deleteMutation.mutate(item.id))}><Trash2 size={15} aria-hidden="true" /></button> : <span className="asset-locked-label"><LockKeyhole size={13} />{status === 'PUBLISHED' ? '已发布' : '只读'}</span>}</div>
     })}</div> : <p className="field-note">当前商品尚未上传交付文件。</p>}</div>
   )
 }
@@ -1432,6 +1459,7 @@ function CodeIssuer({ token, productId, productName, productStatus, codes, onIss
 }
 
 function ProductImageManager({ productId, productName, productStatus, token, onUpdated, onError }: { productId: string; productName: string; productStatus?: Product['status']; token: string; onUpdated: () => void; onError: (error: Error) => void }) {
+  const confirm = useConfirm()
   const [file, setFile] = useState<File | null>(null)
   const [altText, setAltText] = useState('')
   const [editingImageId, setEditingImageId] = useState<string | null>(null)
@@ -1465,7 +1493,12 @@ function ProductImageManager({ productId, productName, productStatus, token, onU
   const orderPending = reorderMutation.isPending || altMutation.isPending || deleteMutation.isPending
 
   function removeImage(imageId: string, imageAlt: string) {
-    if (window.confirm(`删除效果图「${imageAlt || productName}」？公开详情页也会立即移除。`)) deleteMutation.mutate(imageId)
+    confirmThen(confirm, {
+      title: `删除效果图「${imageAlt || productName}」？`,
+      description: '公开详情页会立即移除这张图，无法撤销。',
+      confirmLabel: '删除',
+      tone: 'danger',
+    }, () => deleteMutation.mutate(imageId))
   }
 
   // The API expects the full ordered id list, so a move is a swap plus one PUT.

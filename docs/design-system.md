@@ -118,6 +118,12 @@
 - 控制台视图懒加载（v0.10.9）：Webhooks / 审计 / 成员 / 工单 / 下载追踪 / 账户安全拆为独立 chunk，导航 hover/focus/touchstart 预取；Suspense fallback 使用 `.admin-view-skeleton`（`SkeletonRows`），必须落在运营网格第 2 列，深链首次打开也不能闪空白。
 - 首屏启动骨架（v0.10.11）：`web/index.html` 内联 `#boot-skeleton`，覆盖 HTML→JS 空白期；顶栏 82/70px、hero、三列商品卡与兑换卡对齐真实首页；深色通过 `html[data-theme=dark]` 与 `prefers-color-scheme` 兜底，`prefers-reduced-motion` 停止 shimmer；React 挂载后由 createRoot 清空，不保留重复节点。
 
+### 确认弹层（v0.10.15）
+- 破坏性操作统一走 `useConfirm()`，禁止再用 `window.confirm`：原生弹窗样式、焦点与移动端表现不可控，也无法说明影响范围。
+- 结构：`.confirm-overlay`（遮罩）→ `.confirm-dialog`（`role="alertdialog" aria-modal="true"`），内含 `.confirm-head`（图标 + 标题 + 关闭）、`.confirm-description`、`.confirm-details`（影响清单）、`.confirm-actions`。
+- 行为：危险操作默认聚焦「取消」，`Esc` 与遮罩点击取消，关闭后焦点回到触发按钮；移动端（≤560px）变成底部抽屉并含安全区内边距。
+- 文案要求：标题写“对什么做什么”，描述写“会发生什么”，要点列“会失去什么”；不要只写“确定吗？”。
+
 ### Toast / 全局提示
 - v0.4.0 已实现全局 Toast：用户端 `.toast-viewport`（`role="region" aria-label="操作通知"`），控制台 `.toast-region`；条目 `.toast` + `.toast--success/--error/--info`，图标 + 标题/正文 `.toast-copy`（控制台 `.toast-message`）+ `.toast-close`（`aria-label="关闭通知"`）。
 - 行为：错误用 `role="alert" aria-live="assertive"`，成功/信息用 `role="status" aria-live="polite"`，均 `aria-atomic="true"`；用户端默认 3s / 3.8s / 6.5s，控制台 4.2s / 5.2s / 8s，最多同屏 4 条；用户端悬停/聚焦暂停计时，相同消息去重；控制台 `Esc` 清空。两端时长差异属实现选择，同一操作在两个前台的语气与关闭方式必须一致。

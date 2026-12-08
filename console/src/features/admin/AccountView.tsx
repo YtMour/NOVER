@@ -3,13 +3,16 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, LockKeyhole, MonitorSmartphone, RefreshCw, Save, ShieldCheck, Smartphone } from 'lucide-react'
 import { SkeletonLines } from '../../components/Skeleton'
 import { StatusMessage } from '../../components/StatusMessage'
+import { useConfirm } from '../../components/ConfirmDialog'
 import { useToast } from '../../components/Toast'
+import { confirmThen } from '../../lib/confirmThen'
 import { changeOperatorPassword, loadOperatorSession, loadOperatorSessions, revokeOperatorSessionById, revokeOtherOperatorSessions } from '../../lib/api'
 import { loadTenantSecuritySettings, saveTenantSecuritySettings } from '../../lib/apiSecurity'
 import { describeError } from '../../lib/errors'
 import { MfaCard } from './MfaCard'
 
 export function AccountView({ token }: { token: string }) {
+  const confirm = useConfirm()
   const queryClient = useQueryClient()
   const toast = useToast()
   const sessions = useQuery({ queryKey: ['operator-sessions', token], queryFn: () => loadOperatorSessions(token), retry: false })
@@ -114,11 +117,11 @@ export function AccountView({ token }: { token: string }) {
           return <article className="session-row" key={item.id}>
             <span className="session-device"><Smartphone size={16} aria-hidden="true" /></span>
             <div className="session-meta"><strong>{item.tenant_name || '当前空间'}{current && <span className="session-current-badge">当前设备</span>}</strong><span>登录于 {formatTime(item.created_at)} · 最近活动 {formatTime(item.last_seen_at)}</span><span>有效期至 {formatTime(item.expires_at)}</span></div>
-            <div className="session-actions">{current ? <span className="session-locked-label">当前会话</span> : <button className="button button-secondary button-small" type="button" disabled={revokeMutation.isPending} onClick={() => { if (window.confirm('撤销该设备的登录会话？该设备需要重新登录。')) revokeMutation.mutate(item.id) }}>撤销</button>}</div>
+            <div className="session-actions">{current ? <span className="session-locked-label">当前会话</span> : <button className="button button-secondary button-small" type="button" disabled={revokeMutation.isPending} onClick={() => confirmThen(confirm, { title: '撤销该设备的登录会话？', description: '该设备需要重新登录才能继续操作。', confirmLabel: '撤销会话', tone: 'danger' }, () => revokeMutation.mutate(item.id))}>撤销</button>}</div>
           </article>
         })}</div> : <div className="empty-state">没有读取到活跃会话。</div>}
         <div className="session-footer">
-          <button className="button button-secondary" type="button" disabled={!otherSessions.length || revokeOthersMutation.isPending} onClick={() => { if (window.confirm('撤销除当前设备外的所有会话？其他设备需要重新登录。')) revokeOthersMutation.mutate() }}><MonitorSmartphone size={15} />{revokeOthersMutation.isPending ? '撤销中…' : `撤销其他设备（${otherSessions.length}）`}</button>
+          <button className="button button-secondary" type="button" disabled={!otherSessions.length || revokeOthersMutation.isPending} onClick={() => confirmThen(confirm, { title: '撤销其他设备的全部会话？', description: '除当前设备外，其他设备都需要重新登录。', confirmLabel: '全部撤销', tone: 'danger' }, () => revokeOthersMutation.mutate())}><MonitorSmartphone size={15} />{revokeOthersMutation.isPending ? '撤销中…' : `撤销其他设备（${otherSessions.length}）`}</button>
         </div>
       </section>
     </div>
@@ -130,6 +133,7 @@ export function AccountView({ token }: { token: string }) {
 // 空间级「强制两步验证」开关（v0.8.0）。读取需要 settings.read，写入需要
 // settings.manage；没有读取权限时整卡隐藏，避免展示一条必然 403 的入口。
 function TenantSecurityCard({ token }: { token: string }) {
+  const confirm = useConfirm()
   const queryClient = useQueryClient()
   const toast = useToast()
   const session = useQuery({ queryKey: ['operator-session', token], queryFn: () => loadOperatorSession(token), retry: false })
@@ -162,9 +166,18 @@ function TenantSecurityCard({ token }: { token: string }) {
   const selfEnrolled = settings.data?.mfa_enabled ?? false
   const dirty = draft !== null && draft !== persisted
 
-  function save() {
+  async function save() {
     if (draft === null || !canManage) return
-    if (draft && !window.confirm('开启后，本空间中尚未配置两步验证的成员将无法登录，直到他们启用 MFA。确定开启？')) return
+    if (draft) {
+      const accepted = await confirm({
+        title: '对该空间强制启用两步验证？',
+        description: '尚未配置 MFA 的成员将无法登录，直到他们完成启用。',
+        details: ['已启用 MFA 的成员不受影响', '关闭强制后恢复原登录方式'],
+        confirmLabel: '强制启用',
+        tone: 'danger',
+      })
+      if (!accepted) return
+    }
     mutation.mutate(draft)
   }
 
@@ -189,7 +202,7 @@ function TenantSecurityCard({ token }: { token: string }) {
       </label>
       <p className="field-note" id="tenant-security-note">开启后，本空间中尚未配置两步验证的成员将无法登录，需要先由他们完成 MFA 设置。开启前当前操作者本人必须已启用 MFA，否则保存会返回 409 mfa_required_self。{!selfEnrolled && draft ? ' 你本人还没有启用两步验证，请先在上面的两步验证卡片完成设置。' : ''}</p>
       {!canManage && <StatusMessage kind="info">当前账号只有读取权限（settings.read），无法修改强制两步验证。</StatusMessage>}
-      {canManage && <button className="button button-primary" type="button" disabled={!dirty || mutation.isPending} onClick={save}><Save size={15} />{mutation.isPending ? '保存中…' : '保存安全设置'}</button>}
+      {canManage && <button className="button button-primary" type="button" disabled={!dirty || mutation.isPending} onClick={() => void save()}><Save size={15} />{mutation.isPending ? '保存中…' : '保存安全设置'}</button>}
     </div> : null}
   </section>
 }

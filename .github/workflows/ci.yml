@@ -154,3 +154,58 @@ jobs:
       - name: 清理容器与卷
         if: always()
         run: docker compose down -v
+  visual:
+    name: 视觉冒烟（多宽度 × 明暗）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+      - name: 安装控制台依赖（含 playwright-core）
+        working-directory: console
+        run: npm ci
+      - name: 安装 Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+      - name: 准备开发环境变量
+        run: cp .env.example .env
+      - name: 构建并启动服务栈
+        run: docker compose up -d --build
+      - name: 等待 API 就绪（最多 120 秒）
+        shell: bash
+        run: |
+          for attempt in $(seq 1 120); do
+            if curl -fsS --max-time 2 http://127.0.0.1:48080/readyz >/dev/null 2>&1; then
+              echo "API 已就绪（第 ${attempt} 次探测）"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::API 未在 120 秒内就绪"
+          exit 1
+      - name: 取运营会话令牌
+        shell: bash
+        run: |
+          token=$(curl -fsS -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login \
+            -H 'Content-Type: application/json' \
+            --data-binary '{"username":"admin","password":"admin"}' \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).access_token))")
+          echo "NOVER_OPERATOR_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: 运行视觉冒烟
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: node scripts/qa/visual-smoke.mjs
+      - name: 失败时导出服务日志
+        if: failure()
+        run: docker compose logs --no-color --tail=300
+      - name: 清理容器与卷
+        if: always()
+        run: docker compose down -v

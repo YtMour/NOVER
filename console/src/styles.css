@@ -6808,7 +6808,7 @@ html.theme-transitioning *::after {
 }
 
 .analytics-window-button {
-  min-height: 26px;
+  min-height: 28px;
   padding: 0 10px;
   border: 1px solid transparent;
   border-radius: 4px;
@@ -7178,4 +7178,202 @@ html.theme-transitioning *::after {
     width: 30px;
     height: 30px;
   }
+}
+/* v0.10.15: 统一破坏性操作确认弹层（替代 window.confirm） */
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: rgba(23, 25, 28, .46);
+  backdrop-filter: blur(3px);
+  animation: confirm-overlay-in 160ms ease both;
+}
+
+.confirm-dialog {
+  width: min(440px, 100%);
+  padding: 18px 18px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: 0 26px 70px rgba(23, 25, 28, .3);
+  animation: confirm-dialog-in 200ms cubic-bezier(.2, .8, .2, 1) both;
+}
+
+.confirm-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.confirm-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 640;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.confirm-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  color: var(--blue-action);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+}
+
+.confirm-icon.is-danger {
+  color: var(--coral);
+  background: var(--coral-soft);
+  border-color: var(--coral);
+}
+
+.confirm-description {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.confirm-details {
+  display: grid;
+  gap: 5px;
+  margin: 10px 0 0;
+  padding: 10px 12px 10px 26px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-muted);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.confirm-details li {
+  overflow-wrap: anywhere;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.confirm-actions .button {
+  min-height: 34px;
+}
+
+.button.confirm-danger {
+  color: var(--white);
+  background: var(--coral);
+  border-color: var(--coral);
+}
+
+.button.confirm-danger:hover:not(:disabled) {
+  background: #b85946;
+  border-color: #b85946;
+}
+
+@keyframes confirm-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes confirm-dialog-in {
+  from { opacity: 0; transform: translateY(-6px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 560px) {
+  .confirm-overlay {
+    place-items: end center;
+    padding: 0;
+  }
+
+  .confirm-dialog {
+    width: 100%;
+    border-radius: 12px 12px 0 0;
+    border-bottom: 0;
+    padding: 18px 16px calc(16px + env(safe-area-inset-bottom));
+  }
+
+  .confirm-actions .button {
+    flex: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .confirm-overlay,
+  .confirm-dialog {
+    animation: none;
+  }
+}
+/* v0.10.15: 视觉冒烟发现的触控高度修正
+   text-icon-button 原本只有文字行高（15px），ops-health 的告警 chip 26px。
+   统一补到 28px 视觉高度，并用伪元素把命中区扩到 40px，不改变排版密度。 */
+.text-icon-button {
+  position: relative;
+  min-height: 28px;
+  padding: 0 4px;
+}
+
+.text-icon-button::after {
+  content: '';
+  position: absolute;
+  inset: -6px -4px;
+  border-radius: 6px;
+}
+
+.ops-health button {
+  min-height: 28px;
+  padding: 4px 10px;
+}
+
+@media (max-width: 760px) {
+  .text-icon-button {
+    min-height: 32px;
+  }
+
+  .ops-health button {
+    min-height: 32px;
+  }
+}
+/* v0.10.15: 部署设置在 390px 下溢出 2px —— 存储路径与用量条在窄屏收紧 */
+@media (max-width: 460px) {
+  .system-status-card .system-status-fact-path {
+    max-width: 100%;
+  }
+
+  .system-status-fact > small {
+    overflow-wrap: anywhere;
+  }
+
+  .settings-grid {
+    min-width: 0;
+  }
+
+  .platform-settings-view {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+}
+/* v0.10.15: 复选框命中区补到 28px（视觉不变，靠 padding 扩大） */
+.activity-select input[type='checkbox'],
+.activity-bulk-select-all input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  padding: 6px;
+  box-sizing: content-box;
+  border-radius: 4px;
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Copy, Eye, FlaskConical, Inbox, Pencil, Plus, Power, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react'
 import { StatusMessage } from '../../components/StatusMessage'
+import { useConfirm } from '../../components/ConfirmDialog'
 import { useToast } from '../../components/Toast'
 import { describeError } from '../../lib/errors'
 import {
@@ -33,6 +34,7 @@ const emptyDraft: WebhookDraft = {
 }
 
 export function WebhooksView({ token, canManage, initialEndpointId = '' }: { token: string; canManage: boolean; initialEndpointId?: string }) {
+  const confirm = useConfirm()
   const toast = useToast()
   const [endpoints, setEndpoints] = useState<WebhookEndpoint[]>([])
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([])
@@ -165,7 +167,14 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
 
   async function rotate(endpoint: WebhookEndpoint) {
     if (!canManage) return
-    if (!window.confirm(`轮换「${endpoint.name}」的签名密钥？旧密钥立即失效。`)) return
+    const accepted = await confirm({
+      title: `轮换「${endpoint.name}」的签名密钥？`,
+      description: '接收端必须在重放前换上新密钥，否则后续投递会失败。',
+      details: ['旧密钥立即失效', '排队中的投递会转为失败，需要手动重放'],
+      confirmLabel: '轮换密钥',
+      tone: 'danger',
+    })
+    if (!accepted) return
     setBusy(endpoint.id)
     try {
       const secret = await rotateWebhookSecret(token, endpoint.id)
@@ -181,7 +190,14 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
 
   async function remove(endpoint: WebhookEndpoint) {
     if (!canManage) return
-    if (!window.confirm(`删除「${endpoint.name}」？端点会立即失效，排队投递会被取消；历史投递记录会保留。`)) return
+    const accepted = await confirm({
+      title: `删除「${endpoint.name}」？`,
+      description: '端点会立即失效，排队中的投递会被取消。',
+      details: ['历史投递记录会保留，可继续查看', '删除后不能再用同一端点接收事件'],
+      confirmLabel: '删除端点',
+      tone: 'danger',
+    })
+    if (!accepted) return
     setBusy(endpoint.id)
     try {
       await deleteWebhookEndpoint(token, endpoint.id)
@@ -230,7 +246,12 @@ export function WebhooksView({ token, canManage, initialEndpointId = '' }: { tok
     const scope = endpointFilter
       ? `端点「${endpoints.find((item) => item.id === endpointFilter)?.name ?? '已删除'}」`
       : '全部端点'
-    if (!window.confirm(`把${scope}最近失败的投递（失败待重试 + 死信）全部重新排队？已完成和排队中的投递不会受影响。`)) return
+    const accepted = await confirm({
+      title: `重新排队${scope}的失败投递？`,
+      description: '只处理失败待重试与死信，已完成和排队中的投递不受影响。',
+      confirmLabel: '全部重放',
+    })
+    if (!accepted) return
     setBusy('replay-all')
     try {
       const result = await replayWebhookDeliveriesBulk(token, { endpointId: endpointFilter || undefined })

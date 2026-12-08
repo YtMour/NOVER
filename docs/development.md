@@ -37,6 +37,25 @@ $env:TEST_STORAGE_DIR = "D:\NOVER\tmp\integration-storage"
 
 POSIX 环境使用 `./scripts/verify.sh`（CI 使用同一套步骤）。CI 配置见 [.github/workflows/ci.yml](../.github/workflows/ci.yml)。
 
+### 2.1 视觉冒烟（v0.10.15）
+
+构建通过不代表界面没问题：按钮可能掉回浏览器默认样式、窄屏可能横向溢出、文案可能漏出 `undefined`。视觉冒烟在真实 Chrome 里跑一遍关键界面：
+
+```powershell
+# 先确保 web / console / api 已启动，然后取运营令牌
+$token = (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:48080/api/v1/cp-7f3c/login `
+  -ContentType 'application/json' -Body '{"username":"admin","password":"admin"}').access_token
+$env:NOVER_OPERATOR_TOKEN = $token
+
+node scripts/qa/visual-smoke.mjs                  # 只断言，输出 JSON 摘要
+node scripts/qa/visual-smoke.mjs --screenshots    # 额外输出截图与 tmp/visual-smoke/report.json
+node scripts/qa/visual-smoke.mjs --only=console   # 只跑后台（--only=web 只跑买家端）
+```
+
+覆盖：买家端 3 个页面 + 后台 11 个视图 × 1440/1024/390 × 明暗主题 = 84 个组合。断言项：无 `buttonface` 默认按钮、无横向溢出、无 `undefined/NaN/Invalid Date` 文案、无 console 异常、控件视觉高度 ≥28px。
+
+依赖 `playwright-core`（在 `console/` 内），使用本机 Chrome，不下载浏览器二进制；Linux/macOS 或非默认路径用 `CHROME_PATH` 指定。CI 的 `visual` job 会装 Chrome 并跑同一脚本。
+
 ## 3. 本地运行
 
 ### 3.1 整套容器
