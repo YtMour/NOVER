@@ -62,10 +62,18 @@ Prometheus 文本格式（`text/plain; version=0.0.4`），包含：
 | `GET` | `/api/v1/spaces/{slug}/products/{productID}` | 指定商户空间商品详情 |
 | `GET` | `/api/v1/products/{productID}/images/{imageID}` | 默认空间商品效果图 |
 | `GET` | `/api/v1/spaces/{slug}/products/{productID}/images/{imageID}` | 商户空间效果图 |
+| `GET` | `/sitemap.xml` · `/robots.txt` | 站点地图与爬虫规则（v0.10.16） |
+| `GET` | `/seo/product/{id}` · `/seo/spaces/{slug}/product/{id}` · `/seo/site` | 标题/描述/canonical/og_image/JSON-LD（v0.10.16） |
 | `POST` | `/api/v1/join-applications` | 提交加入申请，返回 `{id,status,created_at}` |
 | `POST` | `/api/v1/invitations/accept` | 使用一次性邀请/重置 token 设置密码（无需登录） |
 
 目录响应包含商品名称、简介、Markdown 详情、状态、当前发布版本、更新说明、文件数量与效果图列表；不包含交付文件和下载地址。效果图按 `sort_order` 排序（v0.10.14），运营在控制台调整顺序后公开详情页与目录立即生效。
+
+SEO 输出（v0.10.16）：
+
+- 绝对地址来自 `PUBLIC_BASE_URL`（缺省回落 `STOREFRONT_URL`，再回落请求 Host）；默认 Compose 指向买家端 `:45173`。
+- `/seo/*` 响应字段：`title`（≤60 字符）、`description`（≤155 字符，按字符截断）、`canonical`、`og_image`、`json_ld`（`Product` + `BreadcrumbList`，不含价格）。
+- 只有 `ACTIVE` 商品有 SEO 输出，其余 `404 product_not_found`；`/robots.txt` 禁止 `/ops-*`、`/api/`、`/metrics` 等运营路径。
 
 商品资料字段（列表与详情一致）：
 

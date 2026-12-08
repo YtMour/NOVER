@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   NOVER 本地一键验证：检查工具、Go vet/test、双端 npm 构建，可选端到端冒烟。
 .DESCRIPTION
@@ -271,6 +271,39 @@ if ($SkipE2E) {
       Pop-Location
     }
     if ($smokeExit -ne 0) { throw ('冒烟测试失败（退出码 {0}）。' -f $smokeExit) }
+  }
+
+  # 4.1 视觉冒烟（v0.10.15）：真实浏览器里检查默认控件、横向溢出、文案泄漏与 console 异常。
+  # 需要 playwright-core（console/ 依赖）与可用的 Chrome；缺任何一项都不阻塞验证，记为跳过。
+  Invoke-Step '视觉冒烟（浏览器）' {
+    $visualScript = Join-Path $repoRoot 'scripts/qa/visual-smoke.mjs'
+    if (-not (Test-Path -LiteralPath $visualScript)) { throw '缺少 scripts/qa/visual-smoke.mjs' }
+    if (-not $nodeAvailable) { throw '未找到 node' }
+    $playwrightDir = Join-Path $repoRoot 'console/node_modules/playwright-core'
+    if (-not (Test-Path -LiteralPath $playwrightDir)) {
+      Write-Host '  未安装 playwright-core，正在为 console 安装（仅开发依赖）。' -ForegroundColor Yellow
+      Invoke-Native (Join-Path $repoRoot 'console') $npmCommand @('install', '-D', 'playwright-core', '--no-audit', '--no-fund')
+    }
+
+    # 取运营令牌：没有它后台视图会停在登录页，冒烟等于空跑。
+    $loginBody = '{"username":"admin","password":"admin"}'
+    $env:NOVER_OPERATOR_TOKEN = $env:NOVER_OPERATOR_TOKEN
+    if ([string]::IsNullOrWhiteSpace($env:NOVER_OPERATOR_TOKEN)) {
+      $loginJson = & $curlCommand '-fsS' '--max-time' '5' '-X' 'POST' 'http://127.0.0.1:48080/api/v1/cp-7f3c/login' '-H' 'Content-Type: application/json' '--data-binary' $loginBody
+      if ($LASTEXITCODE -eq 0 -and $loginJson) {
+        $parsed = $loginJson | ConvertFrom-Json
+        if ($parsed.access_token) { $env:NOVER_OPERATOR_TOKEN = [string]$parsed.access_token }
+      }
+    }
+
+    Push-Location -LiteralPath $repoRoot
+    try {
+      & $nodeAvailable $visualScript
+      $visualExit = $LASTEXITCODE
+    } finally {
+      Pop-Location
+    }
+    if ($visualExit -ne 0) { throw ('视觉冒烟失败（退出码 {0}）；详细信息见上方 JSON 输出。' -f $visualExit) }
   }
 }
 

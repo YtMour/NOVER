@@ -47,9 +47,18 @@ type productImage struct {
 	SortOrder int `json:"sort_order"`
 }
 
+// productImageJSON is the public image list for catalog and detail responses.
+// The public URL is tenant-aware: the default tenant keeps the short
+// /api/v1/products/{id}/images/... form, while a merchant space must serve it
+// under /api/v1/spaces/{slug}/... (that route resolves the tenant from the slug).
+// Without the space prefix a buyer on /spaces/foo/products/... would load images
+// through the default-tenant route and get 404s.
 const productImageJSON = `COALESCE((SELECT json_agg(json_build_object(
 	'id', pi.id,
-	'url', '/api/v1/products/' || p.id || '/images/' || pi.id,
+	'url', CASE WHEN p.tenant_id = '` + defaultTenantID + `'
+		THEN '/api/v1/products/' || p.id || '/images/' || pi.id
+		ELSE '/api/v1/spaces/' || (SELECT t.slug FROM tenants t WHERE t.id = p.tenant_id) || '/products/' || p.id || '/images/' || pi.id
+	END,
 	'alt_text', pi.alt_text,
 	'mime_type', pi.mime_type,
 	'size_bytes', pi.size_bytes

@@ -10,8 +10,23 @@ import { DeliveryPage } from './features/delivery/DeliveryPage'
 import { RedeemPage } from './features/redeem/RedeemPage'
 import { loadMeta, loadServiceHealth } from './lib/api'
 import { JoinPage, preloadJoinPage, ProductDetailPage } from './lib/preload'
+import { resetPageSeo, setPageSeo, setStructuredData } from './lib/seo'
 import { runViewTransition } from './lib/viewTransition'
 
+// 路由级元数据：首页与加入页各自有一套文案，其余页面回到站点默认。
+// 商品详情由 ProductDetailPage 自己维护，这里跳过，避免路由 effect 覆盖商品的标题。
+const HOME_SEO = {
+  title: '探索数字，发现更多可能 · 知屿 NOVER',
+  description: '知屿是一个安静、可靠的数字产品空间。我们把独立软件、源码与创意资源整理成清晰的交付体验。',
+}
+
+const JOIN_SEO = {
+  title: '加入我们 · 知屿 NOVER',
+  description: '提交团队与业务信息，申请属于你的 NOVER 数字交付空间；审核通过后可管理商品、兑换码与私有文件交付。',
+}
+
+const HOME_PATH = /^\/spaces\/[^/]+\/?$/
+const PRODUCT_DETAIL_PATH = /\/products\/[^/]+\/?$/
 
 // 构建元数据里的版本可能带或不带前缀 v，统一显示为 vX.Y.Z，避免出现 vv0.5.0；
 // 未注入版本的开发构建保留后端原值 dev，不强行加 v 前缀。
@@ -38,6 +53,24 @@ function Shell() {
     // 已打开交付页的买家仍可能点新的兑换链接：带 code 时不要自动跳回旧交付。
     if (deliveryToken && currentPath === '/' && !hasIncomingCode) navigate('/delivery', { replace: true })
   }, [currentPath, deliveryToken, hasIncomingCode, navigate])
+
+  const isProductDetail = PRODUCT_DETAIL_PATH.test(currentPath)
+
+  useEffect(() => {
+    // 详情页自己维护商品元数据；这里跳过，否则路由 effect 会晚一步把标题改回站点默认。
+    if (isProductDetail) return
+    if (currentPath === '/join') {
+      setPageSeo(JOIN_SEO)
+      setStructuredData(null)
+      return
+    }
+    if (currentPath === '/' || HOME_PATH.test(currentPath)) {
+      setPageSeo(HOME_SEO)
+      setStructuredData(null)
+      return
+    }
+    resetPageSeo()
+  }, [currentPath, isProductDetail])
 
   useEffect(() => {
     const key = location.key

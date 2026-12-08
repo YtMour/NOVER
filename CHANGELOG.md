@@ -2,6 +2,28 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.10.16] - 2026-12-09
+
+主题：SEO 与可分享性。
+
+### 新增（服务端）
+
+- `GET /sitemap.xml`：首页、默认租户商品页、各 ACTIVE 空间与其商品页，单文件 50000 条上限，`application/xml`。
+- `GET /robots.txt`：公开页 Allow，`/ops-*`、`/api/`、`/metrics` 等Disallow，指向 sitemap。
+- `GET /seo/product/{id}`、`GET /seo/spaces/{slug}/product/{id}`、`GET /seo/site`：JSON 输出 `title`（≤60 字符）、`description`（≤155 字符，按字符截断）、`canonical`、`og_image`、`json_ld`（schema.org Product + BreadcrumbList，不含价格）。仅 ACTIVE 商品，否则 404。
+- 绝对地址推导：`PUBLIC_BASE_URL` → `STOREFRONT_URL` → 请求 Host；默认 Compose 已注入 `PUBLIC_BASE_URL=http://localhost:45173`，避免 sitemap 把爬虫引到 API 端口。
+
+### 新增（买家端）
+
+- `web/src/lib/seo.ts`：幂等写入 title / meta description / OG / twitter / canonical / JSON-LD（单个 `data-nover-seo` 节点，可清除）。
+- 商品详情：`{商品名} · 知屿 NOVER`、简介截断 155、canonical 为当前 pathname、og:image 用首图绝对地址、JSON-LD Product + BreadcrumbList；404/加载态不残留上一条商品元数据。
+- 首页与加入页有独立元数据；离开详情页时重置站点默认并清 JSON-LD。
+- `web/nginx.conf`：`/sitemap.xml`、`/robots.txt`、`/seo/*` 代理到 API 并带 `X-Forwarded-*`，爬虫从买家端域名即可取到。
+
+### 修复
+
+- `productImageJSON`：非默认租户的商品图 URL 重写为 `/api/v1/spaces/{slug}/products/{id}/images/...`，修复商户空间详情页图片 404。
+
 ## [0.10.15] - 2026-12-08
 
 主题：统一确认弹层与视觉冒烟。

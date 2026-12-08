@@ -43,6 +43,8 @@ services:
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:45173,http://localhost:46173}
       OPERATOR_API_PATH: ${OPERATOR_API_PATH:-cp-7f3c}
       DEFAULT_TENANT_NAME: ${DEFAULT_TENANT_NAME:-知屿默认空间}
+      # SEO 绝对地址（sitemap/robots/canonical）指向买家端，而不是 API 端口。
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:45173}
     volumes:
       - private-assets:/var/lib/nover/files
     ports:

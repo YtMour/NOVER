@@ -41,6 +41,13 @@ func (a *App) Handler() http.Handler {
 	r.Get("/healthz", a.health)
 	r.Get("/readyz", a.ready)
 	r.Get("/metrics", a.metricsHandler)
+	// 公开 SEO 端点（v0.11）：给爬虫与链接预览用的服务端输出，只包含
+	// 公开目录（ACTIVE 商品 / ACTIVE 空间），不含运营数据与租户私有数据。
+	r.Get("/sitemap.xml", a.sitemap)
+	r.Get("/robots.txt", a.robots)
+	r.Get("/seo/site", a.seoSite)
+	r.Get("/seo/product/{productID}", a.seoProduct)
+	r.Get("/seo/spaces/{spaceSlug}/product/{productID}", a.seoSpaceProduct)
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/meta", a.meta)
 		r.Post("/invitations/accept", a.acceptInvitation)
