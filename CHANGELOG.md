@@ -2,6 +2,32 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.10.17] - 2026-12-09
+
+主题：传输与缓存性能。
+
+### 优化
+
+- **预压缩 + gzip_static**：构建期 `gzip -9` 生成 `.gz`，nginx 命中直接发送，首屏 JS/CSS 从 554 KB 降到 176 KB（3.2×），且不再逐请求压缩。
+- **强缓存**：`/assets/*` 带内容哈希 → `immutable, max-age=1y`；`index.html` 保持 `no-cache`；商品效果图按 ID 不可变 → 长缓存（并用 `proxy_hide_header` 覆盖上游 `no-store`）。
+- **分包**：Vite `manualChunks` 拆出 react / react-router / tanstack-query；交付页（anime.js）与商品详情（markdown）改为路由级懒加载。首屏从单个 541 KB 大包变成 5 个可并行的小包。
+- **上游长连接**：nginx `upstream keepalive`，消除每请求新建 TCP 的开销。
+- **API 微缓存**：公开只读路径（商品目录/详情、SEO、sitemap/robots）30–300 秒；带 `Authorization` 的请求不进缓存。
+- **封面图**：演示商品封面从 681 KB PNG 换成 88 KB JPEG（7.8×），`og:image` 同步变小。
+- 新增 `scripts/qa/perf-smoke.mjs` 与 `npm run qa:perf`，可复现地测量传输字节、API p50/p95、RPS、冷/回访页面指标；结论写入 [docs/performance.md](docs/performance.md)。
+
+### 实测（同一台机器）
+
+| 指标 | 前 | 后 | 倍数 |
+| --- | --- | --- | --- |
+| 首屏 JS+CSS（gzip） | 554 KB | 176 KB | 3.2× |
+| 回访传输 | 260 KB | ≈0.3 KB | ≈870× |
+| 回访 load | 127 ms | 19 ms | 6.7× |
+| 封面图 | 681 KB | 88 KB | 7.8× |
+| 目录 API 吞吐 | 3.6–5.0k RPS | 6.4–10.7k RPS | 1.8–2.9× |
+
+冷启动上限由 react-dom（gzip 69 KB）决定，3.2× 是当前工程手段的合理值；10× 在回访与图片上成立。
+
 ## [0.10.16] - 2026-12-09
 
 主题：SEO 与可分享性。

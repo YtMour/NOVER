@@ -1,7 +1,7 @@
 {
   "name": "nover-console",
   "private": true,
-  "version": "0.10.16",
+  "version": "0.10.17",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
@@ -10,7 +10,8 @@
     "typecheck": "tsc -b --pretty",
     "check:classes": "node scripts/check-classes.mjs",
     "qa:visual": "node ../scripts/qa/visual-smoke.mjs",
-    "qa:visual:shots": "node ../scripts/qa/visual-smoke.mjs --screenshots"
+    "qa:visual:shots": "node ../scripts/qa/visual-smoke.mjs --screenshots",
+    "qa:perf": "node ../scripts/qa/perf-smoke.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.90.2",

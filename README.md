@@ -7,7 +7,7 @@
       <h1>知屿 NOVER</h1>
       <p><b>卖出去之后，剩下的交给它。</b></p>
       <p>数字产品交付空间 · 兑换码入场 · 私有下载 · 版本更新 · 售后与退款</p>
-      <p><a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.10.16-17191c" alt="Version" /></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-5b7085" alt="License" /></a> <a href="docker-compose.yml"><img src="https://img.shields.io/badge/docker%20compose-ready-a7b9cb" alt="Docker" /></a> <a href="docs/operations.md"><img src="https://img.shields.io/badge/self--hosted-yes-9aa4a9" alt="Self-hosted" /></a></p>
+      <p><a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.10.17-17191c" alt="Version" /></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-5b7085" alt="License" /></a> <a href="docker-compose.yml"><img src="https://img.shields.io/badge/docker%20compose-ready-a7b9cb" alt="Docker" /></a> <a href="docs/operations.md"><img src="https://img.shields.io/badge/self--hosted-yes-9aa4a9" alt="Self-hosted" /></a></p>
     </td>
   </tr>
 </table>
@@ -101,7 +101,7 @@ docker compose up -d --build
 
 [产品定义](docs/product-definition.md) ·
 [开发指南](docs/development.md) ·
-[部署运维](docs/operations.md) ·
+[部署运维](docs/operations.md) · [性能基线](docs/performance.md) ·
 [接口说明](docs/api.md) ·
 [告警监控](docs/alerting.md) ·
 [设计系统](docs/design-system.md) ·

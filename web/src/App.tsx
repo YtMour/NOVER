@@ -6,10 +6,9 @@ import { BrandMark } from './components/BrandMark'
 import { PageMotion } from './components/PageMotion'
 import { RouteLoading, ProductDetailSkeleton } from './components/Skeleton'
 import { ThemeControl } from './components/ThemeControl'
-import { DeliveryPage } from './features/delivery/DeliveryPage'
 import { RedeemPage } from './features/redeem/RedeemPage'
 import { loadMeta, loadServiceHealth } from './lib/api'
-import { JoinPage, preloadJoinPage, ProductDetailPage } from './lib/preload'
+import { DeliveryPage, JoinPage, preloadJoinPage, ProductDetailPage } from './lib/preload'
 import { resetPageSeo, setPageSeo, setStructuredData } from './lib/seo'
 import { runViewTransition } from './lib/viewTransition'
 
@@ -144,7 +143,7 @@ function Shell() {
             <Routes>
               <Route path="/" element={<RedeemPage />} />
               <Route path="/spaces/:spaceSlug" element={<RedeemPage />} />
-              <Route path="/delivery" element={<DeliveryPage token={deliveryToken} onLogout={logout} />} />
+              <Route path="/delivery" element={<Suspense fallback={<RouteLoading />}><DeliveryPage token={deliveryToken} onLogout={logout} /></Suspense>} />
               <Route path="/products/:productID" element={<Suspense fallback={<ProductDetailSkeleton />}><ProductDetailPage /></Suspense>} />
               <Route path="/spaces/:spaceSlug/products/:productID" element={<Suspense fallback={<ProductDetailSkeleton />}><ProductDetailPage /></Suspense>} />
               <Route path="/join" element={<JoinPage />} />
