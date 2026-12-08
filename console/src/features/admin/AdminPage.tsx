@@ -2,7 +2,7 @@ import { Suspense, useEffect, useMemo, useRef, useState, type ClipboardEvent, ty
 import { flushSync } from 'react-dom'
 import { AlertTriangle, Archive, Ban, BarChart3, Building2, Check, Clock3, Copy, Database, Download, Eye, FileUp, GitBranch, HandCoins, HardDrive, ImagePlus, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, PackagePlus, Pause, Plus, RefreshCw, RotateCcw, Save, ScrollText, Send, ServerCog, Settings2, ShieldCheck, TicketCheck, Trash2, UserCheck, UserCog, UsersRound, X } from 'lucide-react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, createProduct, createProductRelease, deleteDraftAsset, deleteProductImage, issueCodes, loadActivity, loadJoinApplications, loadOperatorSession, loadPlatformSettings, loadProductAssets, loadProductImageBlob, loadProductImages, loadProductReleases, loadProducts, loadSystemStatus, operatorLogin, operatorLoginMfa, reviewJoinApplication, revokeOperatorSession, savePlatformSettings, updateCodeAction, updateProduct, updateProductReleaseStatus, updateProductStatus, uploadAsset, uploadProductImage } from '../../lib/api'
+import { ApiError, bulkCodeAction, createProduct, createProductRelease, deleteDraftAsset, deleteProductImage, issueCodes, loadActivity, loadJoinApplications, loadOperatorSession, loadPlatformSettings, loadProductAssets, loadProductImageBlob, loadProductImages, loadProductReleases, loadProducts, loadSystemStatus, operatorLogin, operatorLoginMfa, reviewJoinApplication, revokeOperatorSession, savePlatformSettings, updateCodeAction, updateProduct, updateProductReleaseStatus, updateProductStatus, uploadAsset, uploadProductImage, type BulkCodeSkip } from '../../lib/api'
 import { analyticsCSVFilename, buildAnalyticsCSV, loadMerchantAnalytics, type AnalyticsWindowDays, type MerchantAnalytics } from '../../lib/apiAnalytics'
 import { CommandPalette } from '../../components/CommandPalette'
 import { OpsHealthStrip } from '../../components/OpsHealthStrip'
@@ -114,6 +114,8 @@ export function AdminPage() {
   const [selectedId, setSelectedId] = useState('')
   const [creatingDraft, setCreatingDraft] = useState(false)
   const [createdCodes, setCreatedCodes] = useState<string[]>([])
+  const [selectedCodeIds, setSelectedCodeIds] = useState<string[]>([])
+  const [bulkResult, setBulkResult] = useState<{ action: CodeAction; updated: number; skipped: BulkCodeSkip[] } | null>(null)
   const [view, setView] = useState<AdminView>(() => readHashRoute().view)
   const [focusId, setFocusId] = useState(() => readHashRoute().focus)
   const queryClient = useQueryClient()
@@ -180,6 +182,24 @@ export function AdminPage() {
   const codesFocus = view === 'codes' ? focusId : ''
   const activityItems = activity.data?.items ?? []
   const focusedActivity = codesFocus ? activityItems.filter((item) => item.code_id === codesFocus) : activityItems
+  const canManageCodes = hasPermission('code.manage')
+  const allVisibleSelected = focusedActivity.length > 0 && focusedActivity.every((item) => selectedCodeIds.includes(item.code_id))
+
+  // Selection follows the visible rows: a refreshed list or an active focus
+  // filter silently drops codes that are no longer shown, so a bulk action can
+  // never touch rows the operator cannot see.
+  useEffect(() => {
+    const available = new Set(focusedActivity.map((item) => item.code_id))
+    setSelectedCodeIds((current) => {
+      const next = current.filter((id) => available.has(id))
+      return next.length === current.length ? current : next
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- focusedActivity is derived from these two sources
+  }, [activity.data, codesFocus])
+
+  useEffect(() => {
+    if (view !== 'codes') setSelectedCodeIds((current) => (current.length ? [] : current))
+  }, [view])
 
   const loginMutation = useMutation({
     mutationFn: () => operatorLogin(username, password),
@@ -207,6 +227,47 @@ export function AdminPage() {
       }
     },
   })
+
+  // Bulk code actions reuse the single-code contract; the API reports how many
+  // codes actually changed and one readable reason per skipped code.
+  const bulkMutation = useMutation({
+    mutationFn: (input: { action: CodeAction }) => bulkCodeAction(adminToken, selectedCodeIds, input.action),
+    onSuccess: async (result, input) => {
+      setBulkResult({ action: input.action, updated: result.updated, skipped: result.skipped ?? [] })
+      setSelectedCodeIds([])
+      if (result.updated > 0) toast.success(`已${bulkActionLabel(input.action)} ${result.updated} 个兑换码。`)
+      else toast.error('没有兑换码被修改，请展开跳过原因查看。')
+      await queryClient.invalidateQueries({ queryKey: ['admin-activity', adminToken] })
+    },
+    onError: (error) => toast.error(describeError(error)),
+  })
+
+  function toggleCodeSelection(codeId: string) {
+    if (selectedCodeIds.includes(codeId)) {
+      setSelectedCodeIds(selectedCodeIds.filter((id) => id !== codeId))
+      return
+    }
+    if (selectedCodeIds.length >= 100) {
+      toast.error('一次最多批量操作 100 个兑换码。')
+      return
+    }
+    setSelectedCodeIds([...selectedCodeIds, codeId])
+  }
+
+  function selectAllCodes(checked: boolean) {
+    if (!checked) {
+      setSelectedCodeIds([])
+      return
+    }
+    if (focusedActivity.length > 100) toast.error('一次最多批量操作 100 个兑换码，已选中前 100 条。')
+    setSelectedCodeIds(focusedActivity.slice(0, 100).map((item) => item.code_id))
+  }
+
+  function runBulkAction(action: CodeAction) {
+    if (!selectedCodeIds.length || bulkMutation.isPending) return
+    if (action === 'REVOKE' && !window.confirm(`撤销选中的 ${selectedCodeIds.length} 个兑换码？已生成的交付权限也会立即失效。`)) return
+    bulkMutation.mutate({ action })
+  }
 
   function completeLogin(result: OperatorLoginSuccess) {
     sessionStorage.setItem('nover.operatorToken', result.access_token)
@@ -453,9 +514,45 @@ export function AdminPage() {
         <div className="admin-section-heading"><div className="tool-icon"><TicketCheck size={18} /></div><div><span className="section-kicker">RECENT DELIVERIES</span><h2>兑换与下载记录</h2></div><button className="text-icon-button activity-refresh" title="刷新记录" onClick={() => void reloadActivity()}><RefreshCw size={14} />刷新</button></div>
         {codesFocus && <div className="activity-focus-chip"><span>仅看兑换码 <code>{codesFocus}</code></span><button type="button" onClick={() => navigateView('codes')}>清除筛选</button></div>}
         {activity.isError && <StatusMessage>{activity.error.message}</StatusMessage>}
+        {canManageCodes && <div className="activity-bulk-toolbar">
+          <label className="activity-bulk-select-all">
+            <input type="checkbox" checked={allVisibleSelected} disabled={!focusedActivity.length || bulkMutation.isPending} onChange={(event) => selectAllCodes(event.target.checked)} />
+            <span>全选当前列表（{focusedActivity.length}）</span>
+          </label>
+          <span className="activity-bulk-count">{selectedCodeIds.length ? `已选 ${selectedCodeIds.length} 个` : '勾选记录后可批量暂停、恢复或撤销'}</span>
+        </div>}
+        {canManageCodes && selectedCodeIds.length > 0 && <div className="activity-bulk-bar" role="group" aria-label="兑换码批量操作">
+          <div className="activity-bulk-summary">
+            <strong>{bulkMutation.isPending ? '正在批量处理…' : `已选 ${selectedCodeIds.length} 个兑换码`}</strong>
+            <span>只影响当前空间；不满足条件或无需变更的兑换码会被跳过，并逐条说明原因。</span>
+          </div>
+          <div className="activity-bulk-actions">
+            <button className="button button-secondary button-small" type="button" disabled={bulkMutation.isPending} onClick={() => runBulkAction('SUSPEND')}><Pause size={14} aria-hidden="true" />暂停</button>
+            <button className="button button-secondary button-small" type="button" disabled={bulkMutation.isPending} onClick={() => runBulkAction('RESUME')}><RotateCcw size={14} aria-hidden="true" />恢复</button>
+            <button className="button button-secondary button-small activity-bulk-danger" type="button" disabled={bulkMutation.isPending} onClick={() => runBulkAction('REVOKE')}><Ban size={14} aria-hidden="true" />撤销</button>
+            <button className="text-icon-button" type="button" disabled={bulkMutation.isPending} onClick={() => setSelectedCodeIds([])}><X size={14} aria-hidden="true" />清除选择</button>
+          </div>
+        </div>}
+        {bulkResult && <div className="activity-bulk-result" role="status">
+          <div className="activity-bulk-result-head">
+            <strong>成功 {bulkResult.updated} / 跳过 {bulkResult.skipped.length}</strong>
+            <span>{bulkActionLabel(bulkResult.action)}结果已写审计；列表已刷新。</span>
+            <button className="text-icon-button" type="button" onClick={() => setBulkResult(null)}><X size={14} aria-hidden="true" />关闭</button>
+          </div>
+          {bulkResult.skipped.length > 0 ? <details className="activity-bulk-skips">
+            <summary>展开 {bulkResult.skipped.length} 条跳过原因</summary>
+            <ul className="activity-bulk-skip-list">
+              {bulkResult.skipped.map((skip) => <li key={skip.code_id}>
+                <code>{skip.code ? `•••• ${skip.code}` : '未知兑换码'}</code>
+                {skip.code_status && <span className={`status-pill status-pill--${skip.code_status.toLowerCase()}`}>{statusLabel(skip.code_status)}</span>}
+                <em>{bulkSkipReason(bulkResult.action, skip)}</em>
+              </li>)}
+            </ul>
+          </details> : <p className="activity-bulk-note">选中的兑换码都已更新。</p>}
+        </div>}
         {activity.isLoading ? <div className="empty-state">正在读取记录…</div> : focusedActivity.length ? (
           <div className="activity-list">
-            {focusedActivity.map((item) => <ActivityRow key={item.code_id} item={item} token={adminToken} canManage={hasPermission('code.manage')} onChanged={async (message) => { toast.success(message); await reloadActivity() }} onError={handleError} />)}
+            {focusedActivity.map((item) => <ActivityRow key={item.code_id} item={item} token={adminToken} canManage={canManageCodes} selectable={canManageCodes} checked={selectedCodeIds.includes(item.code_id)} onToggle={toggleCodeSelection} onChanged={async (message) => { toast.success(message); await reloadActivity() }} onError={handleError} />)}
           </div>
         ) : <div className="empty-state">{codesFocus ? '没有找到该兑换码的记录；可能已超出最近记录范围。' : '签发兑换码后，记录会显示在这里。'}</div>}
       </section></div>}
@@ -798,7 +895,7 @@ function MerchantAnalyticsPanel({ token }: { token: string }) {
   </section>
 }
 
-function ActivityRow({ item, token, canManage, onChanged, onError }: { item: AdminActivity; token: string; canManage: boolean; onChanged: (message: string) => void; onError: (error: Error) => void }) {
+function ActivityRow({ item, token, canManage, selectable, checked, onToggle, onChanged, onError }: { item: AdminActivity; token: string; canManage: boolean; selectable?: boolean; checked?: boolean; onToggle?: (codeId: string) => void; onChanged: (message: string) => void; onError: (error: Error) => void }) {
   const mutation = useMutation({
     mutationFn: (input: { action: CodeAction; reason?: string }) => updateCodeAction(token, item.code_id, input.action, input.reason),
     onSuccess: (_result, input) => onChanged(input.action === 'REFUND' ? `凭证尾号 ${item.code_suffix} 已完成退款，交付权益已失效。` : '兑换凭证状态已更新。'),
@@ -816,7 +913,15 @@ function ActivityRow({ item, token, canManage, onChanged, onError }: { item: Adm
   }
   return (
     <article className="activity-row">
-      <div className="activity-code"><code>•••• {item.code_suffix}</code><span className={`status-pill status-pill--${item.code_status.toLowerCase()}`}>{statusLabel(item.code_status)}</span></div>
+      <div className="activity-code">
+        {selectable ? (
+          <label className="activity-select">
+            <input type="checkbox" checked={checked ?? false} onChange={() => onToggle?.(item.code_id)} aria-label={`选择尾号 ${item.code_suffix} 的兑换码`} />
+            <code>•••• {item.code_suffix}</code>
+          </label>
+        ) : <code>•••• {item.code_suffix}</code>}
+        <span className={`status-pill status-pill--${item.code_status.toLowerCase()}`}>{statusLabel(item.code_status)}</span>
+      </div>
       <div className="activity-product"><strong>{item.product_name}</strong><span>{item.external_order_ref ? `订单 ${item.external_order_ref}` : '未关联外部订单'}</span></div>
       <div className="activity-dates"><span>{item.redeemed_at ? `已兑换 ${new Date(item.redeemed_at).toLocaleDateString('zh-CN')}` : `兑换截止 ${new Date(item.code_expires_at).toLocaleDateString('zh-CN')}`}</span><span>{item.entitlement_until ? `权益至 ${new Date(item.entitlement_until).toLocaleDateString('zh-CN')}` : '尚未建立权益'}</span></div>
       <div className="activity-downloads"><strong>{item.downloads_issued}</strong><span>已签发下载票据</span><small>{item.download_events} 次文件请求</small></div>
@@ -838,6 +943,25 @@ function ActivityRow({ item, token, canManage, onChanged, onError }: { item: Adm
 function statusLabel(status: string) {
   const labels: Record<string, string> = { ASSIGNED: '待兑换', REDEEMED: '已兑换', SUSPENDED: '已暂停', REVOKED: '已撤销', REFUNDED: '已退款', EXPIRED: '已过期' }
   return labels[status] ?? status
+}
+
+// 批量动作在 toast 与结果标题里用同一个动词，避免“已暂停”和“暂停成功”两种说法。
+function bulkActionLabel(action: CodeAction) {
+  const labels: Record<CodeAction, string> = { SUSPEND: '暂停', RESUME: '恢复', REVOKE: '撤销', REFUND: '退款' }
+  return labels[action] ?? action
+}
+
+// 后端按单条动作的合法性与状态机给出英文原因；这里只翻译已知语义，
+// 未知原因原样展示，避免把有效信息吞掉。
+function bulkSkipReason(action: CodeAction, skip: BulkCodeSkip) {
+  const known: Record<string, string> = {
+    'This code already has that status.': `该兑换码已经是${bulkActionLabel(action)}状态。`,
+    'This delivery period has ended or the entitlement is not suspended.': '交付期已结束，或权益不处于暂停状态，无法恢复。',
+    'Only an assigned code can be suspended.': '只有待兑换的兑换码可以暂停。',
+    'Only a redeemed code can be refunded.': '只有已兑换的兑换码可以退款。',
+    'This code is expired.': '兑换码已过期。',
+  }
+  return known[skip.reason] ?? skip.reason ?? '未满足状态条件，已跳过。'
 }
 
 type ProductProfileForm = {

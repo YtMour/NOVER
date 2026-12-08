@@ -101,6 +101,11 @@
 - 表头 11px kicker、`--muted`；数字右对齐等宽；排序表头加 `aria-sort`；行内操作最多 3 个，其余收进菜单。
 - ≤760px 时表格转卡片堆叠或横向滚动容器（`overflow-x:auto`），不得压缩到不可读；行点击目标 ≥44px。
 
+### 批量操作（v0.10.13）
+- 列表多选：.activity-select 复选框 + .activity-bulk-toolbar（全选与已选计数）；选中后 .activity-bulk-bar 出现在列表上方，左侧说明范围、右侧动作按钮（暂停/恢复/撤销 + 清除选择）。
+- 结果：.activity-bulk-result 显示「成功 N / 跳过 M」，跳过原因用 <details> 折叠成 .activity-bulk-skip-list，每条含脱敏码、状态胶囊与原因。
+- 危险动作（撤销/退款）保持按钮默认色，仅在 hover 用 --coral；确认对话框由 window.confirm 负责。
+
 ### 状态标签
 - `.status-pill`：圆角 10、高 20–22px、水平 7px、字号 ≥11px；映射：`active/redeemed` 绿、`assigned` 蓝、`draft/expired/suspended` 琥珀、`revoked/refunded` 珊瑚、`archived` 中性。
 - 文案使用业务词（`已退款`、`草稿`、`已撤销`），不得只显示色块；关键状态（过期、额度用尽）同时使用 `.access-state.is-expired` / `.delivery-quota.is-exhausted` 等强调样式。

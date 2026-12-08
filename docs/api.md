@@ -288,10 +288,23 @@ curl -s -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login/mfa \
 | --- | --- | --- | --- |
 | `POST` | `/products/{id}/codes` | `code.issue` | 批量签发，明文仅本次响应返回；同时快照商品更新策略 |
 | `POST` | `/codes/{codeID}/action` | `code.manage` | `SUSPEND` / `RESUME` / `REVOKE` / `REFUND`（可带 `reason`） |
+| `POST` | `/codes/bulk-action` | `code.manage` | 批量动作（1–100 条），返回 `updated` 与逐条 `skipped` |
 | `GET` | `/activity` | `activity.read` | 最近兑换与下载活动，含退款来源 |
 | `GET` | `/downloads?marker=&entitlement_id=&limit=&offset=` | `activity.read` | 租户内下载事件追踪（按追踪码/权益精确匹配） |
 
 退款：`{"action":"REFUND","reason":"可选，≤300 字符"}`。成功返回 `{"status":"REFUNDED"}`，关联权益转为 `REVOKED`；已退款/已撤销/已过期返回 `409 code_not_refundable`。退款动作与原因写入审计事件，兑换码同时记录 `refund_source='MANUAL'`、`refund_reason` 与 `refunded_at`；外部 Webhook 退款记录 `refund_source='WEBHOOK'`。
+
+批量动作（v0.10.13）：
+
+```text
+POST /api/v1/cp-7f3c/codes/bulk-action
+{"code_ids":["<id>", "..."], "action":"SUSPEND", "reason":"可选，仅 REFUND"}
+→ {"updated":2,"skipped":[{"code_id":"...","code":"QV4Y","code_status":"REDEEMED","reason":"This code already has that status."}]}
+```
+
+- 1–100 个 `code_ids`，越界返回 `400 invalid_code_ids`；动作集合与单条一致。
+- 只处理本租户的兑换码；不满足状态机的条目进入 `skipped` 并附原因，不中断整批。
+- `code` 为脱敏后缀（明文只存 HMAC，无法回显）；实际变更写审计。
 
 `GET /activity` 支持分页，条目同时返回 `refund_source`、`refund_reason`、`refunded_at`。
 
@@ -514,13 +527,16 @@ GET /api/v1/cp-7f3c/ops/health
   "generated_at": "2026-12-01T03:00:00Z",
   "failed_webhooks": 1, "dead_webhooks": 0, "pending_webhooks": 2,
   "failed_exports": 1, "active_exports": 1,
-  "open_tickets": 3, "overdue_tickets": 1, "unresponded_first": 1
+  "open_tickets": 3, "overdue_tickets": 1, "unresponded_first": 1,
+  "storage_used_bytes": 173, "storage_soft_limit_bytes": 0,
+  "storage_usage_ratio": 0, "storage_over_soft_limit": false, "storage_error": false
 }
 ```
 
 - 权限 `activity.read`；所有计数按运营会话 `tenant_id` 聚合，无跨租户数据。
 - `failed_webhooks`/`dead_webhooks`/`pending_webhooks` 来自投递表；`failed_exports`/`active_exports` 指异步审计导出（`FAILED` / `PENDING+RUNNING`）。
 - `overdue_tickets` 为 `OPEN/PENDING` 且已过 `resolve_due`；`unresponded_first` 为 `OPEN` 且未首次响应并已过 `first_response_due`。
+- 存储字段（v0.10.13）口径与 `/system/status` 一致：交付文件 + 工单附件，跨租户；`storage_error=true` 表示用量读不到（字节为 0，其他计数不受影响）。
 
 运营分析（v0.10.11）：
 

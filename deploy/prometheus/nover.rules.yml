@@ -1,0 +1,127 @@
+# NOVER 告警规则（Prometheus v1 规则文件）
+#
+# 用法：
+#   1. 让 Prometheus 抓取 API 的 /metrics，抓取任务名保持 job="nover-api"
+#      （换名字的话把下面表达式里的 job 标签一起改）。
+#   2. 在 prometheus.yml 的 rule_files 里加上本文件路径，随后 reload 或重启。
+#   3. 校验规则文件：promtool check rules deploy/prometheus/nover.rules.yml
+#
+# 指标含义、阈值理由与逐条处置步骤见 docs/alerting.md。所有运营 gauge 都是
+# 跨租户聚合、每次抓取读 PostgreSQL、2s 超时；读失败时 nover_operational_metrics_ok
+# 变成 0，其余运营 gauge 不再输出（不会给出过期数字）。
+groups:
+  - name: nover-api-availability
+    rules:
+      - alert: NoverApiDown
+        expr: 'up{job="nover-api"} == 0'
+        for: 2m
+        labels:
+          severity: critical
+          service: nover
+          component: api
+        annotations:
+          summary: "NOVER API 不可用（抓取失败）"
+          description: "目标 {{ $labels.instance }} 连续 2 分钟抓取失败：进程退出、容器未起或反向代理到不了 /metrics。先看 /healthz 与容器日志。"
+          runbook: "docs/alerting.md#noverapidown"
+
+      - alert: NoverApiNotScraped
+        expr: 'absent(nover_uptime_seconds)'
+        for: 5m
+        labels:
+          severity: warning
+          service: nover
+          component: api
+        annotations:
+          summary: "NOVER API 指标消失（目标已从 Prometheus 配置中移除）"
+          description: "5 分钟内没有任何 nover_uptime_seconds 样本。up==0 不会覆盖这种情况（目标不存在时不会产生 up 序列），因此单独告警。检查服务发现与 scrape_configs。"
+          runbook: "docs/alerting.md#noverapinotscraped"
+
+  - name: nover-api-errors
+    rules:
+      - alert: NoverApi5xxRateElevated
+        expr: 'sum(rate(nover_http_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(nover_http_requests_total[5m])), 0.001) > 0.02'
+        for: 15m
+        labels:
+          severity: warning
+          service: nover
+          component: api
+        annotations:
+          summary: "NOVER API 5xx 比例超过 2%"
+          description: "5 分钟窗口内 5xx 占比 {{ $value | humanizePercentage }}，持续 15 分钟。多数是数据库不可用、迁移未完成或依赖超时，按 route 标签定位。"
+          runbook: "docs/alerting.md#noverapi5xxrate"
+
+      - alert: NoverApi5xxRateHigh
+        expr: 'sum(rate(nover_http_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(nover_http_requests_total[5m])), 0.001) > 0.10'
+        for: 10m
+        labels:
+          severity: critical
+          service: nover
+          component: api
+        annotations:
+          summary: "NOVER API 5xx 比例超过 10%"
+          description: "5 分钟窗口内 5xx 占比 {{ $value | humanizePercentage }}，持续 10 分钟：交付、兑换等主链路已大面积失败，按 runbook 先确认 /readyz 与数据库。"
+          runbook: "docs/alerting.md#noverapi5xxrate"
+
+  - name: nover-operational
+    rules:
+      - alert: NoverOperationalMetricsBlind
+        expr: 'nover_operational_metrics_ok == 0'
+        for: 10m
+        labels:
+          severity: warning
+          service: nover
+          component: api
+        annotations:
+          summary: "NOVER 运营指标不可读（监控已失明）"
+          description: "运营快照连续 10 分钟读不出 PostgreSQL，Webhook/导出/存储 gauge 全部停止输出。此时其余运营告警不可信，先修数据库连接。"
+          runbook: "docs/alerting.md#noveroperationalmetricsblind"
+
+      - alert: NoverWebhookDeadLetter
+        expr: 'nover_webhook_deliveries{status="DEAD"} > 0'
+        for: 15m
+        labels:
+          severity: critical
+          service: nover
+          component: webhook
+        annotations:
+          summary: "NOVER 存在 Webhook 死信"
+          description: "有 {{ $value }} 条投递重试耗尽进入 DEAD，外部系统已漏掉事件。到控制台“出站 Webhook”看失败原因并重新投递。"
+          runbook: "docs/alerting.md#noverwebhookdeadletter"
+
+      - alert: NoverAuditExportFailed
+        expr: 'nover_audit_exports{status="FAILED"} > 0'
+        for: 15m
+        labels:
+          severity: warning
+          service: nover
+          component: audit
+        annotations:
+          summary: "NOVER 审计导出失败"
+          description: "有 {{ $value }} 个 AUDIT_EXPORT 任务处于 FAILED，导出产物缺失。到控制台“审计日志”重试导出并检查临时目录空间。"
+          runbook: "docs/alerting.md#noverauditexportfailed"
+
+  - name: nover-storage
+    rules:
+      - alert: NoverStorageOverSoftLimit
+        expr: 'nover_storage_over_soft_limit == 1 and nover_storage_soft_limit_bytes > 0'
+        for: 30m
+        labels:
+          severity: warning
+          service: nover
+          component: storage
+        annotations:
+          summary: "NOVER 私有卷用量超过软配额"
+          description: "nover_storage_used_bytes 已超过 nover_storage_soft_limit_bytes（比例被截断在上限 1，见 nover_storage_usage_ratio）。上传不会被阻断，但继续增长会让备份与恢复变慢，按 runbook 扩容或清理。"
+          runbook: "docs/alerting.md#noverstorageoversoftlimit"
+
+      - alert: NoverStorageUsageRatioHigh
+        expr: 'nover_storage_usage_ratio > 0.9 and nover_storage_soft_limit_bytes > 0'
+        for: 30m
+        labels:
+          severity: warning
+          service: nover
+          component: storage
+        annotations:
+          summary: "NOVER 私有卷用量超过软配额的 90%"
+          description: "当前比例 {{ $value | humanizePercentage }}，配额字节见 nover_storage_soft_limit_bytes，已用字节见 nover_storage_used_bytes。提前处理，别等到卷写满影响交付。"
+          runbook: "docs/alerting.md#noverstorageusageratiohigh"

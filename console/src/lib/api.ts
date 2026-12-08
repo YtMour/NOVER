@@ -348,6 +348,31 @@ export function updateCodeAction(token: string, codeId: string, action: CodeActi
   })
 }
 
+const bulkCodeActionSchema = z.object({
+  code_ids: z.array(z.string().trim().min(1)).min(1).max(100),
+  action: codeActionSchema,
+  reason: z.string().optional(),
+})
+
+export type BulkCodeSkip = { code_id: string; code: string; code_status: string; reason: string }
+export type BulkCodeActionResult = { updated: number; skipped: BulkCodeSkip[] }
+
+// Bulk code actions reuse the single-code action contract: the API answers with
+// the number of codes actually changed plus one readable reason per skipped code.
+export function bulkCodeAction(token: string, codeIds: string[], action: CodeAction, reason?: string) {
+  const trimmedReason = reason ? Array.from(reason.trim()).slice(0, 300).join('') : ''
+  const payload = bulkCodeActionSchema.parse({
+    code_ids: codeIds,
+    action,
+    ...(trimmedReason ? { reason: trimmedReason } : {}),
+  })
+  return request<BulkCodeActionResult>(operatorEndpoint('/codes/bulk-action'), {
+    method: 'POST',
+    headers: { ...withBearer(token), 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
 const updatePolicySchema = z.enum(['LIFETIME', 'TILL_DATE', 'CURRENT_ONLY'])
 const rfc3339Timestamp = z.string().trim().min(1).max(64).refine((value) => !Number.isNaN(Date.parse(value)), '时间必须是 RFC3339 格式')
 

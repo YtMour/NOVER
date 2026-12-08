@@ -111,6 +111,7 @@ func (a *App) Handler() http.Handler {
 			r.With(a.requirePermission(permissionProductPublish)).Post("/products/{productID}/releases/{releaseID}/status", a.updateProductReleaseStatus)
 			r.With(a.requirePermission(permissionCodeIssue)).Post("/products/{productID}/codes", a.createCodes)
 			r.With(a.requirePermission(permissionCodeManage)).Post("/codes/{codeID}/action", a.updateCodeAction)
+			r.With(a.requirePermission(permissionCodeManage)).Post("/codes/bulk-action", a.bulkCodeAction)
 		})
 	})
 	return r

@@ -2,6 +2,22 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.10.13] - 2026-12-08
+
+主题：告警闭环、批量兑换码与 README 重构。
+
+### 新增
+
+- `GET /ops/health` 追加 `storage_used_bytes`、`storage_soft_limit_bytes`、`storage_usage_ratio`、`storage_over_soft_limit`、`storage_error`；存储聚合失败只降级该块，不影响投递/导出/工单计数。
+- 控制台健康条新增存储超软配额警示（点击进入部署设置）；用量暂不可读时只做中性提示，不抢警示位。
+- `deploy/prometheus/nover.rules.yml`：9 条开箱可用告警规则（API 不可用/未抓取、5xx 比例、运营指标失明、Webhook 死信、审计导出失败、存储超软配额、存储比例过高），阈值与处置见 [docs/alerting.md](docs/alerting.md)。
+- `POST /codes/bulk-action`：1–100 条兑换码批量暂停/恢复/撤销/退款，返回 `updated` 与逐条 `skipped`（含状态与原因），只影响本租户并写审计。
+- 控制台兑换与下载记录支持多选、全选当前列表、批量操作条，以及「成功 N / 跳过 M」汇总与可展开的跳过原因。
+
+### 文档
+
+- **README 重构**：品牌横幅、真实界面截图、交付流程图、能力总览、快速开始、常用命令、架构不变量、API 摘要、配置要点、版本路线与文档索引；配图位于 `docs/assets/`。
+
 ## [0.10.12] - 2026-12-04
 
 主题：本地存储可观测（不做 S3，无需外部依赖）。

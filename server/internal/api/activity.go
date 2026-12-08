@@ -142,7 +142,7 @@ func (a *App) updateCodeAction(w http.ResponseWriter, r *http.Request) {
 	}
 	input.Action = strings.ToUpper(strings.TrimSpace(input.Action))
 	input.Reason = strings.TrimSpace(input.Reason)
-	if input.Action != "SUSPEND" && input.Action != "RESUME" && input.Action != "REVOKE" && input.Action != "REFUND" {
+	if !validCodeAction(input.Action) {
 		writeError(w, http.StatusBadRequest, "invalid_action", "Choose suspend, resume, revoke, or refund.")
 		return
 	}
@@ -173,46 +173,13 @@ func (a *App) updateCodeAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	previousStatus := status
-	var nextCodeStatus string
-	var nextEntitlementStatus string
-	switch input.Action {
-	case "SUSPEND":
-		if status == "REVOKED" || status == "REFUNDED" || status == "EXPIRED" {
-			writeError(w, http.StatusConflict, "code_not_changeable", "This code can no longer be suspended.")
-			return
-		}
-		nextCodeStatus = "SUSPENDED"
-		nextEntitlementStatus = "SUSPENDED"
-	case "RESUME":
-		if status != "SUSPENDED" {
-			writeError(w, http.StatusConflict, "code_not_suspended", "Only a suspended code can be resumed.")
-			return
-		}
-		if entitlementID == nil {
-			nextCodeStatus = "ASSIGNED"
-		} else {
-			nextCodeStatus = "REDEEMED"
-			nextEntitlementStatus = "ACTIVE"
-		}
-	case "REVOKE":
-		if status == "REVOKED" || status == "REFUNDED" {
-			writeError(w, http.StatusConflict, "code_not_changeable", "This code has already been revoked.")
-			return
-		}
-		nextCodeStatus = "REVOKED"
-		nextEntitlementStatus = "REVOKED"
-	case "REFUND":
-		if status == "REFUNDED" {
-			writeError(w, http.StatusConflict, "code_not_refundable", "This code has already been refunded.")
-			return
-		}
-		if status == "REVOKED" || status == "EXPIRED" {
-			writeError(w, http.StatusConflict, "code_not_refundable", "This code can no longer be refunded.")
-			return
-		}
-		nextCodeStatus = "REFUNDED"
-		nextEntitlementStatus = "REVOKED"
+	plan := planCodeAction(input.Action, status, entitlementID != nil)
+	if !plan.allowed {
+		writeError(w, http.StatusConflict, plan.errorCode, plan.message)
+		return
 	}
+	nextCodeStatus := plan.codeStatus
+	nextEntitlementStatus := plan.entitlementStatus
 	// Manual refunds record their provenance on the code row so the console can
 	// distinguish an operator refund from an external webhook refund.
 	if input.Action == "REFUND" {
