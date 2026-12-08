@@ -1,19 +1,16 @@
-<div align="center">
-
-<img src="docs/assets/brand-banner.jpg" width="760" alt="NOVER" />
-
-# 知屿 NOVER
-
-**卖出去之后，剩下的交给它。**
-
-数字产品交付空间 · 兑换码入场 · 私有下载 · 版本更新 · 售后与退款
-
-[![Version](https://img.shields.io/badge/version-0.10.13-17191c)](CHANGELOG.md)
-[![License](https://img.shields.io/badge/license-Apache--2.0-5b7085)](LICENSE)
-[![Docker](https://img.shields.io/badge/docker%20compose-ready-a7b9cb)](docker-compose.yml)
-[![Self-hosted](https://img.shields.io/badge/self--hosted-yes-d9dde2)](docs/operations.md)
-
-</div>
+<table>
+  <tr>
+    <td width="190" valign="middle" align="center">
+      <img src="docs/assets/brand-mark.jpg" width="150" alt="NOVER" />
+    </td>
+    <td valign="middle">
+      <h1>知屿 NOVER</h1>
+      <p><b>卖出去之后，剩下的交给它。</b></p>
+      <p>数字产品交付空间 · 兑换码入场 · 私有下载 · 版本更新 · 售后与退款</p>
+      <p><a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.10.13-17191c" alt="Version" /></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-5b7085" alt="License" /></a> <a href="docker-compose.yml"><img src="https://img.shields.io/badge/docker%20compose-ready-a7b9cb" alt="Docker" /></a> <a href="docs/operations.md"><img src="https://img.shields.io/badge/self--hosted-yes-9aa4a9" alt="Self-hosted" /></a></p>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -52,13 +49,26 @@ docker compose up -d --build
 > 正式部署前请替换示例密钥、启用 HTTPS 与两步验证，详见[运维手册](docs/operations.md)。
 
 <details>
-<summary><b>更多界面</b>（商品页 / 后台总览）</summary>
+<summary><b>更多界面</b>（交付流程 / 商品页 / 后台总览）</summary>
 
 <br />
+
+![交付流程](docs/assets/delivery-flow.jpg)
 
 ![商品详情](docs/assets/storefront-product.jpg)
 
 ![运营总览](docs/assets/console-overview.jpg)
+
+</details>
+
+<details>
+<summary><b>后台细节</b>（商品发布 / Webhook 运维）</summary>
+
+<br />
+
+![商品发布](docs/assets/console-products.jpg)
+
+![Webhook](docs/assets/console-webhooks.jpg)
 
 </details>
 
