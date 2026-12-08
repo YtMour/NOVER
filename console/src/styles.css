@@ -7097,3 +7097,85 @@ html.theme-transitioning *::after {
     flex: 1 1 auto;
   }
 }
+
+/* 商品效果图排序与说明编辑：工具栏分两行，序号按钮在窄屏也不会挤出卡片。 */
+.managed-image-toolbar {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.managed-image-alt {
+  flex: 1 1 100%;
+  text-align: left;
+}
+
+.managed-image-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.managed-image-editor {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.managed-image-alt-input {
+  flex: 1 1 140px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--ink);
+  background: var(--white);
+  font-size: 12px;
+}
+
+.managed-image-alt-input:focus-visible {
+  border-color: var(--blue-action);
+  outline: 2px solid var(--blue-action);
+  outline-offset: 1px;
+}
+
+.managed-image-editor-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.managed-image-editor .button-small {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+@media (max-width: 1050px) {
+  .managed-image-actions {
+    gap: 3px;
+  }
+
+  .managed-image-actions .icon-button--small {
+    width: 27px;
+    height: 27px;
+  }
+}
+
+@media (max-width: 760px) {
+  .managed-image-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .managed-image-alt {
+    font-size: 11px;
+  }
+
+  .managed-image-actions .icon-button--small {
+    width: 30px;
+    height: 30px;
+  }
+}

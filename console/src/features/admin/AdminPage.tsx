@@ -1,8 +1,8 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { AlertTriangle, Archive, Ban, BarChart3, Building2, Check, Clock3, Copy, Database, Download, Eye, FileUp, GitBranch, HandCoins, HardDrive, ImagePlus, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, PackagePlus, Pause, Plus, RefreshCw, RotateCcw, Save, ScrollText, Send, ServerCog, Settings2, ShieldCheck, TicketCheck, Trash2, UserCheck, UserCog, UsersRound, X } from 'lucide-react'
+import { AlertTriangle, Archive, ArrowDown, ArrowUp, Ban, BarChart3, Building2, Check, Clock3, Copy, Database, Download, Eye, FileUp, GitBranch, HandCoins, HardDrive, ImagePlus, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, PackagePlus, Pause, Pencil, Plus, RefreshCw, RotateCcw, Save, ScrollText, Send, ServerCog, Settings2, ShieldCheck, TicketCheck, Trash2, UserCheck, UserCog, UsersRound, X } from 'lucide-react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, bulkCodeAction, createProduct, createProductRelease, deleteDraftAsset, deleteProductImage, issueCodes, loadActivity, loadJoinApplications, loadOperatorSession, loadPlatformSettings, loadProductAssets, loadProductImageBlob, loadProductImages, loadProductReleases, loadProducts, loadSystemStatus, operatorLogin, operatorLoginMfa, reviewJoinApplication, revokeOperatorSession, savePlatformSettings, updateCodeAction, updateProduct, updateProductReleaseStatus, updateProductStatus, uploadAsset, uploadProductImage, type BulkCodeSkip } from '../../lib/api'
+import { ApiError, bulkCodeAction, createProduct, createProductRelease, deleteDraftAsset, deleteProductImage, issueCodes, loadActivity, loadJoinApplications, loadOperatorSession, loadPlatformSettings, loadProductAssets, loadProductImageBlob, loadProductImages, loadProductReleases, loadProducts, loadSystemStatus, operatorLogin, operatorLoginMfa, reorderProductImages, reviewJoinApplication, revokeOperatorSession, savePlatformSettings, updateCodeAction, updateProduct, updateProductImageAltText, updateProductReleaseStatus, updateProductStatus, uploadAsset, uploadProductImage, type BulkCodeSkip } from '../../lib/api'
 import { analyticsCSVFilename, buildAnalyticsCSV, loadMerchantAnalytics, type AnalyticsWindowDays, type MerchantAnalytics } from '../../lib/apiAnalytics'
 import { CommandPalette } from '../../components/CommandPalette'
 import { OpsHealthStrip } from '../../components/OpsHealthStrip'
@@ -1434,6 +1434,8 @@ function CodeIssuer({ token, productId, productName, productStatus, codes, onIss
 function ProductImageManager({ productId, productName, productStatus, token, onUpdated, onError }: { productId: string; productName: string; productStatus?: Product['status']; token: string; onUpdated: () => void; onError: (error: Error) => void }) {
   const [file, setFile] = useState<File | null>(null)
   const [altText, setAltText] = useState('')
+  const [editingImageId, setEditingImageId] = useState<string | null>(null)
+  const [editingAlt, setEditingAlt] = useState('')
   const queryClient = useQueryClient()
   const queryKey = ['product-images', token, productId]
   const images = useQuery({ queryKey, queryFn: () => loadProductImages(token, productId), enabled: Boolean(productId), retry: false })
@@ -1447,11 +1449,49 @@ function ProductImageManager({ productId, productName, productStatus, token, onU
     onSuccess: async () => { await queryClient.invalidateQueries({ queryKey }); onUpdated() },
     onError,
   })
+  const reorderMutation = useMutation({
+    mutationFn: (imageIds: string[]) => reorderProductImages(token, productId, imageIds),
+    onSuccess: async () => { await queryClient.invalidateQueries({ queryKey }); onUpdated() },
+    onError,
+  })
+  const altMutation = useMutation({
+    mutationFn: (input: { imageId: string; altText: string }) => updateProductImageAltText(token, productId, input.imageId, input.altText),
+    onSuccess: async () => { setEditingImageId(null); setEditingAlt(''); await queryClient.invalidateQueries({ queryKey }); onUpdated() },
+    onError,
+  })
   const imageURLs = usePrivateProductImageURLs(token, productId, images.data?.items ?? [])
   const editable = Boolean(productId) && productStatus !== 'ARCHIVED'
+  const orderedImages = images.data?.items ?? []
+  const orderPending = reorderMutation.isPending || altMutation.isPending || deleteMutation.isPending
 
   function removeImage(imageId: string, imageAlt: string) {
     if (window.confirm(`删除效果图「${imageAlt || productName}」？公开详情页也会立即移除。`)) deleteMutation.mutate(imageId)
+  }
+
+  // The API expects the full ordered id list, so a move is a swap plus one PUT.
+  function moveImage(index: number, offset: number) {
+    const target = index + offset
+    if (target < 0 || target >= orderedImages.length) return
+    const next = orderedImages.map((image) => image.id)
+    const moved = next[index]
+    next[index] = next[target]
+    next[target] = moved
+    reorderMutation.mutate(next)
+  }
+
+  function startEditImage(image: ProductImage) {
+    setEditingImageId(image.id)
+    setEditingAlt(image.alt_text ?? '')
+  }
+
+  function cancelEditImage() {
+    setEditingImageId(null)
+    setEditingAlt('')
+  }
+
+  function saveImageAlt() {
+    if (!editingImageId) return
+    altMutation.mutate({ imageId: editingImageId, altText: editingAlt })
   }
 
   return (
@@ -1463,8 +1503,48 @@ function ProductImageManager({ productId, productName, productStatus, token, onU
       <input id="product-preview-alt" value={altText} onChange={(event) => setAltText(event.target.value)} maxLength={240} disabled={!editable} placeholder="例如：订单与下载页面预览" />
       <p className="field-note">支持 JPEG / PNG，单张最大 8 MB。草稿图仅在工作台预览，发布后才会公开展示。</p>
       <button className="button button-secondary" type="button" disabled={!editable || !file || uploadMutation.isPending} onClick={() => uploadMutation.mutate()}><ImagePlus size={16} />{uploadMutation.isPending ? '上传中…' : '添加效果图'}</button>
-      {!productId ? <div className="empty-state">先从商品目录选择一个商品。</div> : images.isLoading ? <div className="empty-state">正在读取效果图…</div> : images.isError ? <StatusMessage>{images.error.message}</StatusMessage> : images.data?.items.length ? (
-        <div className="managed-image-grid">{images.data.items.map((image) => <article className="managed-image" key={image.id}>{imageURLs[image.id] ? <img src={imageURLs[image.id]} alt={image.alt_text || productName} /> : <div className="managed-image-loading">读取中…</div>}<div><span>{image.alt_text || productName}</span><button className="icon-button icon-button--small icon-button--danger" type="button" aria-label="删除效果图" title="删除效果图" disabled={!editable || deleteMutation.isPending} onClick={() => removeImage(image.id, image.alt_text)}><Trash2 size={14} aria-hidden="true" /></button></div></article>)}</div>
+      {!productId ? <div className="empty-state">先从商品目录选择一个商品。</div> : images.isLoading ? <div className="empty-state">正在读取效果图…</div> : images.isError ? <StatusMessage>{images.error.message}</StatusMessage> : orderedImages.length ? (
+        <div className="managed-image-grid">
+          {orderedImages.map((image, index) => (
+            <article className="managed-image" key={image.id}>
+              {imageURLs[image.id] ? <img src={imageURLs[image.id]} alt={image.alt_text || productName} /> : <div className="managed-image-loading">读取中…</div>}
+              <div className="managed-image-toolbar">
+                {editingImageId === image.id ? (
+                  <div className="managed-image-editor">
+                    <input
+                      className="managed-image-alt-input"
+                      value={editingAlt}
+                      maxLength={240}
+                      autoFocus
+                      disabled={altMutation.isPending}
+                      aria-label="图片说明"
+                      placeholder="例如：订单与下载页面预览"
+                      onChange={(event) => setEditingAlt(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') { event.preventDefault(); saveImageAlt() }
+                        if (event.key === 'Escape') { event.preventDefault(); cancelEditImage() }
+                      }}
+                    />
+                    <div className="managed-image-editor-actions">
+                      <button className="button button-secondary button-small" type="button" disabled={altMutation.isPending} onClick={saveImageAlt}>{altMutation.isPending ? '保存中…' : '保存'}</button>
+                      <button className="button button-secondary button-small" type="button" disabled={altMutation.isPending} onClick={cancelEditImage}>取消</button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <span className="managed-image-alt">{image.alt_text || productName}</span>
+                    <div className="managed-image-actions">
+                      <button className="icon-button icon-button--small" type="button" aria-label="上移" title="上移" disabled={!editable || orderPending || index === 0} onClick={() => moveImage(index, -1)}><ArrowUp size={14} aria-hidden="true" /></button>
+                      <button className="icon-button icon-button--small" type="button" aria-label="下移" title="下移" disabled={!editable || orderPending || index === orderedImages.length - 1} onClick={() => moveImage(index, 1)}><ArrowDown size={14} aria-hidden="true" /></button>
+                      <button className="icon-button icon-button--small" type="button" aria-label="编辑说明" title="编辑说明" disabled={!editable || orderPending} onClick={() => startEditImage(image)}><Pencil size={14} aria-hidden="true" /></button>
+                      <button className="icon-button icon-button--small icon-button--danger" type="button" aria-label="删除效果图" title="删除效果图" disabled={!editable || deleteMutation.isPending} onClick={() => removeImage(image.id, image.alt_text)}><Trash2 size={14} aria-hidden="true" /></button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
       ) : <div className="empty-state">此商品还没有效果图。</div>}
     </div>
   )

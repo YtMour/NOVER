@@ -81,6 +81,29 @@ export type ProductList = { items: Product[]; space_name?: string }
 export type RedeemResponse = { access_token: string; product_id: string }
 export type DownloadTicket = { url: string; expires_at: string }
 
+/** 兑换码状态查询（POST /api/v1/redeem/lookup）的可见状态。 */
+export type RedeemLookupStatus = 'ASSIGNED' | 'ACTIVE' | 'SUSPENDED' | 'REVOKED' | 'REFUNDED' | 'EXPIRED'
+
+/**
+ * 买家自查的兑换码状态。只有 ACTIVE 会带 access_token：后端会重新签发门票，
+ * 因此旧链接在查询成功那一刻失效，页面必须把这一点讲清楚。
+ * 其余状态只返回状态、商品名与 hint 文案键，不含订单号或租户信息。
+ */
+export type RedeemLookup = {
+  status: RedeemLookupStatus
+  product_name: string
+  /** ASSIGNED：兑换码本身的有效期（未兑换前）。 */
+  code_ttl_until?: string
+  access_days?: number
+  max_downloads?: number
+  /** ACTIVE：重新签发的交付门票。 */
+  access_token?: string
+  valid_until?: string
+  downloads_used?: number
+  /** 失效原因文案键，前端映射为中文提示。 */
+  hint?: string
+}
+
 /** 公开目录排序（v0.7.0）：latest 按发布时间倒序，name 按名称升序。 */
 export type ProductSort = 'latest' | 'name'
 

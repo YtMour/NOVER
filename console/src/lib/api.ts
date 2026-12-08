@@ -483,6 +483,26 @@ export function deleteProductImage(token: string, productId: string, imageId: st
   })
 }
 
+// The server only accepts the exact permutation of this product's images, so the
+// console sends the full ordered id list instead of a pair of moved ids.
+export function reorderProductImages(token: string, productId: string, imageIds: string[]) {
+  const payload = z.object({ image_ids: z.array(z.string().trim().min(1).max(100)) }).parse({ image_ids: imageIds })
+  return request<{ items: ProductImage[] }>(operatorEndpoint(`/products/${productId}/images/order`), {
+    method: 'PUT',
+    headers: { ...withBearer(token), 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateProductImageAltText(token: string, productId: string, imageId: string, altText: string) {
+  const payload = z.object({ alt_text: z.string().trim().max(240) }).parse({ alt_text: altText })
+  return request<ProductImage>(operatorEndpoint(`/products/${productId}/images/${imageId}`), {
+    method: 'PATCH',
+    headers: { ...withBearer(token), 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
 export function loadProductReleases(token: string, productId: string) {
   return request<{ product_id: string; items: ProductRelease[] }>(operatorEndpoint(`/products/${productId}/releases`), { headers: withBearer(token) })
 }

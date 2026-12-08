@@ -7,7 +7,7 @@
       <h1>知屿 NOVER</h1>
       <p><b>卖出去之后，剩下的交给它。</b></p>
       <p>数字产品交付空间 · 兑换码入场 · 私有下载 · 版本更新 · 售后与退款</p>
-      <p><a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.10.13-17191c" alt="Version" /></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-5b7085" alt="License" /></a> <a href="docker-compose.yml"><img src="https://img.shields.io/badge/docker%20compose-ready-a7b9cb" alt="Docker" /></a> <a href="docs/operations.md"><img src="https://img.shields.io/badge/self--hosted-yes-9aa4a9" alt="Self-hosted" /></a></p>
+      <p><a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.10.14-17191c" alt="Version" /></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-5b7085" alt="License" /></a> <a href="docker-compose.yml"><img src="https://img.shields.io/badge/docker%20compose-ready-a7b9cb" alt="Docker" /></a> <a href="docs/operations.md"><img src="https://img.shields.io/badge/self--hosted-yes-9aa4a9" alt="Self-hosted" /></a></p>
     </td>
   </tr>
 </table>
@@ -27,6 +27,7 @@
 - 🔒 **文件不裸奔** — 私有存储 + 5 分钟短链接，每次下载留追踪码
 - 🔄 **更新不用重发** — 新版本发布，有效期内买家自己就能拿到
 - ↩️ **退款立刻收权** — 手工退款或外部平台回调，权限同步失效
+- 🔎 **丢了链接也能找回** — 查兑换码状态，生效中的重新签发门票
 - 💬 **售后有据可查** — 工单、回复、附件、SLA 都在同一个地方
 - 📊 **看得见在发生什么** — 兑换、下载、退款、热门商品、临期兑换码
 

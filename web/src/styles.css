@@ -4906,3 +4906,224 @@ html.theme-transitioning *::after {
     padding: 0 9px;
   }
 }
+
+/* v0.11.x A 线：兑换页"忘记链接？查询兑换码状态"折叠区与状态卡片。
+   只复用现有 token（--ink / --muted / --line / --white / --blue-action /
+   --green / --green-soft / --surface-muted / --border-strong），深浅色跟随
+   [data-theme]；390px 下按钮全宽、卡片纵向排列，不产生横向滚动。 */
+.redeem-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin: 4px 0 0;
+  padding: 14px 0 0;
+  border-top: 1px solid var(--line);
+}
+
+.redeem-recovery-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  text-align: left;
+  cursor: pointer;
+  transition: color .2s;
+}
+
+.redeem-recovery-toggle:hover {
+  color: var(--ink);
+}
+
+.redeem-recovery-toggle:focus-visible {
+  outline: 2px solid var(--blue-action);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+.redeem-recovery-toggle svg {
+  flex: 0 0 auto;
+  color: var(--blue-action);
+}
+
+.redeem-recovery-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.redeem-recovery-form {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.redeem-recovery-form label {
+  margin-bottom: 8px;
+  color: #40464b;
+  font-size: 12px;
+  font-weight: 620;
+}
+
+.redeem-recovery-form .input-hint {
+  margin: 8px 0 12px;
+}
+
+.redeem-recovery-form .button {
+  align-self: flex-start;
+}
+
+.redeem-recovery .status-message {
+  margin: 0;
+}
+
+.redeem-lookup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 15px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--border-strong);
+  border-radius: 6px;
+}
+
+.redeem-lookup-card--active {
+  border-left-color: var(--green);
+}
+
+.redeem-lookup-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.redeem-lookup-status {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 620;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.redeem-lookup-status.is-active {
+  color: var(--green);
+  background: var(--green-soft);
+  border-color: var(--green);
+}
+
+.redeem-lookup-status.is-assigned {
+  color: var(--blue-action);
+  border-color: var(--blue-action);
+}
+
+.redeem-lookup-status.is-inactive {
+  color: var(--muted);
+}
+
+.redeem-lookup-product {
+  min-width: 0;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+
+.redeem-lookup-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  min-width: 0;
+  margin: 0;
+}
+
+.redeem-lookup-meta div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.redeem-lookup-meta dt {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.redeem-lookup-meta dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.redeem-lookup-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.redeem-lookup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.redeem-lookup-actions .button {
+  min-height: 38px;
+}
+
+.redeem-lookup-support {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+@media (max-width: 420px) {
+  .redeem-recovery-toggle {
+    font-size: 11.5px;
+  }
+
+  .redeem-lookup-card {
+    padding: 12px 12px;
+  }
+
+  .redeem-lookup-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .redeem-lookup-actions .button,
+  .redeem-recovery-form .button {
+    align-self: stretch;
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .redeem-recovery-toggle {
+    transition: none;
+  }
+}

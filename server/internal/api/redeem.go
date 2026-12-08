@@ -1,6 +1,9 @@
 package api
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -30,6 +33,35 @@ const entitlementAssetVisibilitySQL = `(
 	)
 )`
 
+// redeemCodeHash validates a presented code and returns its HMAC. Redemption
+// and the status lookup share this one normalization path, so both accept
+// exactly the same spellings of a code and neither can drift from the other.
+func redeemCodeHash(secret []byte, code string) ([]byte, bool) {
+	if !validRedeemCode(code) {
+		return nil, false
+	}
+	return hashCode(secret, code), true
+}
+
+// rotateAccessToken issues a fresh delivery token for an entitlement and
+// returns it together with the hash that must be stored for it.
+//
+// The derivation stays in the newAccessToken family (HMAC over the entitlement
+// ID and the code HMAC) but mixes in a random nonce, so every issuance is a
+// different ticket. Callers write the returned hash over
+// entitlements.access_token_hash, which is what makes rotation meaningful: any
+// link handed out earlier stops authenticating the moment the new hash lands.
+func rotateAccessToken(accessKey []byte, entitlementID string, codeHash []byte) (string, []byte, error) {
+	nonce, err := newOpaqueToken()
+	if err != nil {
+		return "", nil, err
+	}
+	mac := hmac.New(sha256.New, accessKey)
+	_, _ = mac.Write([]byte("entitlement:" + entitlementID + ":" + base64.RawURLEncoding.EncodeToString(codeHash) + ":" + nonce))
+	token := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return token, hashToken(token), nil
+}
+
 func (a *App) redeem(w http.ResponseWriter, r *http.Request) {
 	if allowed, retry := a.allowRequest(r, "redeem", 12, time.Minute); !allowed {
 		setRetryAfter(w, retry)
@@ -43,11 +75,11 @@ func (a *App) redeem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", "Enter a valid redemption code.")
 		return
 	}
-	if !validRedeemCode(input.Code) {
+	codeHash, ok := redeemCodeHash(a.cfg.RedeemHMACKey, input.Code)
+	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_code_format", "Check the code and try again.")
 		return
 	}
-	codeHash := hashCode(a.cfg.RedeemHMACKey, input.Code)
 	tx, err := a.db.Begin(r.Context())
 	if err != nil {
 		a.logError(r, "begin redemption transaction failed", err)
@@ -79,7 +111,21 @@ func (a *App) redeem(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal_error", "The delivery session could not be restored.")
 			return
 		}
-		accessToken := newAccessToken(a.cfg.AccessTokenKey, entitlementID, codeHash)
+		// Re-entering an already redeemed code re-issues the ticket: the new
+		// token replaces the stored hash, so a link that was lost or leaked
+		// stops working. This must stay identical to the lookup endpoint, or a
+		// rotation there would strand the token this branch hands out.
+		accessToken, tokenHash, err := rotateAccessToken(a.cfg.AccessTokenKey, entitlementID, codeHash)
+		if err != nil {
+			a.logError(r, "rotate access token failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The delivery session could not be restored.")
+			return
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE entitlements SET access_token_hash=$1 WHERE id=$2 AND tenant_id=$3`, tokenHash, entitlementID, tenantID); err != nil {
+			a.logError(r, "update access token hash failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The delivery session could not be restored.")
+			return
+		}
 		if err := tx.Commit(r.Context()); err != nil {
 			a.logError(r, "commit repeated redemption failed", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "The delivery session could not be restored.")
@@ -123,6 +169,188 @@ func (a *App) redeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"access_token": accessToken, "product_id": productID})
+}
+
+// redeemLookupEntitlement is the entitlement state a lookup needs, kept as a
+// plain value so the status mapping stays a pure function.
+type redeemLookupEntitlement struct {
+	Found   bool
+	Status  string
+	Expired bool
+}
+
+// redeemLookupState is the buyer-visible classification of one redemption code.
+type redeemLookupState struct {
+	Status     string
+	IssueToken bool
+	Hint       string
+}
+
+// classifyRedeemLookup maps the stored code and entitlement state onto the
+// statuses the buyer may see. The mapping is total and defensive: anything the
+// API does not recognize resolves to a terminal status without a token, so a
+// data anomaly can never hand out delivery access.
+//
+// expires_at on the code only bounds the redemption window. Once a code is
+// REDEEMED its entitlement's valid_until governs, so an expired code whose
+// entitlement is still active stays ACTIVE.
+func classifyRedeemLookup(codeStatus string, codeExpired bool, ent redeemLookupEntitlement) redeemLookupState {
+	switch codeStatus {
+	case "SUSPENDED":
+		return redeemLookupState{Status: "SUSPENDED", Hint: "code_suspended"}
+	case "REVOKED":
+		return redeemLookupState{Status: "REVOKED", Hint: "code_revoked"}
+	case "REFUNDED":
+		return redeemLookupState{Status: "REFUNDED", Hint: "code_refunded"}
+	case "EXPIRED":
+		return redeemLookupState{Status: "EXPIRED", Hint: "code_expired"}
+	case "ASSIGNED":
+		if codeExpired {
+			return redeemLookupState{Status: "EXPIRED", Hint: "code_expired"}
+		}
+		return redeemLookupState{Status: "ASSIGNED"}
+	case "REDEEMED":
+		// Falls through to the entitlement state below.
+	default:
+		return redeemLookupState{Status: "REVOKED", Hint: "code_unknown"}
+	}
+	if !ent.Found {
+		return redeemLookupState{Status: "REVOKED", Hint: "entitlement_missing"}
+	}
+	switch ent.Status {
+	case "ACTIVE":
+		if ent.Expired {
+			return redeemLookupState{Status: "EXPIRED", Hint: "entitlement_expired"}
+		}
+		return redeemLookupState{Status: "ACTIVE", IssueToken: true}
+	case "SUSPENDED":
+		return redeemLookupState{Status: "SUSPENDED", Hint: "entitlement_suspended"}
+	case "REVOKED":
+		return redeemLookupState{Status: "REVOKED", Hint: "entitlement_revoked"}
+	case "EXPIRED":
+		return redeemLookupState{Status: "EXPIRED", Hint: "entitlement_expired"}
+	default:
+		return redeemLookupState{Status: "REVOKED", Hint: "entitlement_unknown"}
+	}
+}
+
+// redeemLookupResponse is the public projection of one redemption code. It
+// deliberately carries no order reference, tenant, code ID or entitlement ID:
+// the code itself is the only credential the caller holds.
+type redeemLookupResponse struct {
+	Status        string     `json:"status"`
+	ProductName   string     `json:"product_name"`
+	CodeTTLUntil  *time.Time `json:"code_ttl_until,omitempty"`
+	AccessDays    int        `json:"access_days,omitempty"`
+	MaxDownloads  int        `json:"max_downloads,omitempty"`
+	AccessToken   string     `json:"access_token,omitempty"`
+	ValidUntil    *time.Time `json:"valid_until,omitempty"`
+	DownloadsUsed *int       `json:"downloads_used,omitempty"`
+	Hint          string     `json:"hint,omitempty"`
+}
+
+// redeemLookup answers "where is my link?" for a buyer who lost the delivery
+// URL. For an ACTIVE entitlement it re-issues the ticket, which means the
+// previously handed out link stops working: that is the point of a recovery
+// flow, and it is stated in the response docs and on the web page.
+func (a *App) redeemLookup(w http.ResponseWriter, r *http.Request) {
+	// Same per-IP bucket style as redemption, with a wider budget because a
+	// buyer checking status may retry more often than someone redeeming once.
+	if allowed, retry := a.allowRequest(r, "redeem_lookup", 30, time.Minute); !allowed {
+		setRetryAfter(w, retry)
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many lookups. Please wait and try again.")
+		return
+	}
+	var input struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Enter a valid redemption code.")
+		return
+	}
+	codeHash, ok := redeemCodeHash(a.cfg.RedeemHMACKey, input.Code)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_code_format", "Check the code and try again.")
+		return
+	}
+
+	tx, err := a.db.Begin(r.Context())
+	if err != nil {
+		a.logError(r, "begin redemption lookup transaction failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The code could not be checked.")
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	var codeID, tenantID, codeStatus, productName string
+	var expiresAt time.Time
+	var accessDays, codeMaxDownloads int
+	// code_hmac is globally unique, so the presented credential identifies its
+	// tenant; a suspended tenant behaves exactly as it does on redemption.
+	err = tx.QueryRow(r.Context(), `SELECT c.id, c.tenant_id, c.status, c.expires_at, c.access_days, c.max_downloads, p.name FROM redeem_codes c JOIN tenants t ON t.id=c.tenant_id AND t.status='ACTIVE' JOIN products p ON p.id=c.product_id AND p.tenant_id=c.tenant_id WHERE c.code_hmac=$1`, codeHash).Scan(&codeID, &tenantID, &codeStatus, &expiresAt, &accessDays, &codeMaxDownloads, &productName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "code_not_found", "This code was not recognized. Check it and try again.")
+		return
+	}
+	if err != nil {
+		a.logError(r, "lookup redemption code failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The code could not be checked.")
+		return
+	}
+
+	// FOR UPDATE serializes concurrent lookups of the same code, so two tabs
+	// cannot rotate the token against each other and leave the buyer holding a
+	// hash that is no longer stored.
+	ent := redeemLookupEntitlement{}
+	var entitlementID string
+	var validUntil time.Time
+	var entitlementMaxDownloads, downloadsUsed int
+	err = tx.QueryRow(r.Context(), `SELECT id, status, valid_until, max_downloads, downloads_issued FROM entitlements WHERE redeem_code_id=$1 AND tenant_id=$2 FOR UPDATE`, codeID, tenantID).Scan(&entitlementID, &ent.Status, &validUntil, &entitlementMaxDownloads, &downloadsUsed)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		ent.Found = false
+	case err != nil:
+		a.logError(r, "lookup entitlement failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The code could not be checked.")
+		return
+	default:
+		ent.Found = true
+		ent.Expired = !validUntil.After(time.Now())
+	}
+
+	state := classifyRedeemLookup(codeStatus, !expiresAt.After(time.Now()), ent)
+	response := redeemLookupResponse{Status: state.Status, ProductName: productName, Hint: state.Hint}
+	switch {
+	case state.Status == "ASSIGNED":
+		ttl := expiresAt
+		response.CodeTTLUntil = &ttl
+		response.AccessDays = accessDays
+		response.MaxDownloads = codeMaxDownloads
+	case state.IssueToken:
+		accessToken, tokenHash, err := rotateAccessToken(a.cfg.AccessTokenKey, entitlementID, codeHash)
+		if err != nil {
+			a.logError(r, "rotate access token failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The code could not be checked.")
+			return
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE entitlements SET access_token_hash=$1 WHERE id=$2 AND tenant_id=$3`, tokenHash, entitlementID, tenantID); err != nil {
+			a.logError(r, "update access token hash failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The code could not be checked.")
+			return
+		}
+		used := downloadsUsed
+		until := validUntil
+		response.AccessToken = accessToken
+		response.ValidUntil = &until
+		response.MaxDownloads = entitlementMaxDownloads
+		response.DownloadsUsed = &used
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		a.logError(r, "commit redemption lookup failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The code could not be checked.")
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 // deliveryUpdate is one published release that the entitlement's update policy

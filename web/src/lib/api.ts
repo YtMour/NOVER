@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Delivery, DownloadTicket, Meta, Product, ProductFilter, ProductList, RedeemResponse } from '../types'
+import type { Delivery, DownloadTicket, Meta, Product, ProductFilter, ProductList, RedeemLookup, RedeemResponse } from '../types'
 
 export class ApiError extends Error {
   constructor(message: string, readonly code: string, readonly status: number, readonly retryAfter?: number) {
@@ -115,13 +115,33 @@ export function submitJoinApplication(input: { organization_name: string; contac
   })
 }
 
-export async function redeemCode(code: string) {
+/**
+ * 把买家输入的任意写法收敛成后端接受的规范码：大写、去分隔符、补 NVR- 前缀。
+ * 兑换与状态查询共用，避免两个入口对同一串字符给出不同的判断。
+ */
+function canonicalRedeemCode(code: string) {
   const normalized = code.trim().toUpperCase().replaceAll('-', '').replace(/^NVR/, '')
   if (!/^[A-Z2-7]{26}$/.test(normalized)) throw new ApiError('兑换码格式不正确，请核对字符后重试。', 'invalid_code_format', 400)
   const groups = normalized.match(/.{1,4}/g) ?? []
-  const input = z.object({ code: z.string().trim().min(1).max(40) }).parse({ code: `NVR-${groups.join('-')}` })
+  return z.object({ code: z.string().trim().min(1).max(40) }).parse({ code: `NVR-${groups.join('-')}` })
+}
+
+export async function redeemCode(code: string) {
   return request<RedeemResponse>('/api/v1/redeem', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(canonicalRedeemCode(code)),
+  })
+}
+
+/**
+ * 兑换码状态查询（POST /api/v1/redeem/lookup）。
+ *
+ * 只凭兑换码本身查询，不需要交付 token。ACTIVE 会重新签发一张门票：旧链接
+ * 从这一刻起失效，所以调用方必须把新 token 写入 sessionStorage 并提示买家。
+ * 未找到返回 404 code_not_found，与兑换接口一致。
+ */
+export async function lookupRedeemCode(code: string) {
+  return request<RedeemLookup>('/api/v1/redeem/lookup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(canonicalRedeemCode(code)),
   })
 }
 

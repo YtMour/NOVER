@@ -54,6 +54,8 @@ func (a *App) Handler() http.Handler {
 		r.Post(operatorPath+"/login", a.operatorLogin)
 		r.Post(operatorPath+"/login/mfa", a.operatorLoginMFA)
 		r.Post("/redeem", a.redeem)
+		// 公开的兑换码状态查询：买家丢失交付链接后凭码自助找回。
+		r.Post("/redeem/lookup", a.redeemLookup)
 		r.Get("/delivery", a.delivery)
 		a.mountBuyerDownloadRoutes(r)
 		a.mountRefundWebhookRoutes(r)
@@ -104,7 +106,9 @@ func (a *App) Handler() http.Handler {
 			r.With(a.requirePermission(permissionFulfillmentWrite)).Delete("/products/{productID}/assets/{assetID}", a.deleteDraftAsset)
 			r.With(a.requirePermission(permissionProductRead)).Get("/products/{productID}/images", a.listProductImages)
 			r.With(a.requirePermission(permissionProductWrite)).Post("/products/{productID}/images", a.uploadProductImage)
+			r.With(a.requirePermission(permissionProductWrite)).Put("/products/{productID}/images/order", a.reorderProductImages)
 			r.With(a.requirePermission(permissionProductRead)).Get("/products/{productID}/images/{imageID}", a.serveOperatorProductImage)
+			r.With(a.requirePermission(permissionProductWrite)).Patch("/products/{productID}/images/{imageID}", a.updateProductImageAltText)
 			r.With(a.requirePermission(permissionProductWrite)).Delete("/products/{productID}/images/{imageID}", a.deleteProductImage)
 			r.With(a.requirePermission(permissionProductRead)).Get("/products/{productID}/releases", a.listProductReleases)
 			r.With(a.requirePermission(permissionProductWrite)).Post("/products/{productID}/releases", a.createProductRelease)

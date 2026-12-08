@@ -41,6 +41,10 @@ type productImage struct {
 	AltText   string `json:"alt_text"`
 	MIMEType  string `json:"mime_type"`
 	SizeBytes int64  `json:"size_bytes"`
+	// SortOrder is the operator-chosen display position. The list is already
+	// returned in this order; echoing it lets the console show and verify the
+	// arrangement instead of inferring it from array indices.
+	SortOrder int `json:"sort_order"`
 }
 
 const productImageJSON = `COALESCE((SELECT json_agg(json_build_object(
@@ -49,7 +53,7 @@ const productImageJSON = `COALESCE((SELECT json_agg(json_build_object(
 	'alt_text', pi.alt_text,
 	'mime_type', pi.mime_type,
 	'size_bytes', pi.size_bytes
-) ORDER BY pi.created_at) FROM product_images pi WHERE pi.product_id=p.id AND pi.tenant_id=p.tenant_id), '[]'::json)`
+) ORDER BY pi.sort_order, pi.created_at, pi.id) FROM product_images pi WHERE pi.product_id=p.id AND pi.tenant_id=p.tenant_id), '[]'::json)`
 
 const productAssetCountSQL = `(SELECT COUNT(*) FROM assets a WHERE a.product_id=p.id AND a.tenant_id=p.tenant_id)`
 const productCurrentReleaseVersionSQL = `COALESCE((SELECT r.version FROM product_releases r WHERE r.product_id=p.id AND r.tenant_id=p.tenant_id AND r.status='PUBLISHED' ORDER BY r.published_at DESC NULLS LAST, r.created_at DESC LIMIT 1), '')`

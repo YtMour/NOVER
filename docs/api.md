@@ -65,7 +65,7 @@ Prometheus 文本格式（`text/plain; version=0.0.4`），包含：
 | `POST` | `/api/v1/join-applications` | 提交加入申请，返回 `{id,status,created_at}` |
 | `POST` | `/api/v1/invitations/accept` | 使用一次性邀请/重置 token 设置密码（无需登录） |
 
-目录响应包含商品名称、简介、Markdown 详情、状态、当前发布版本、更新说明、文件数量与效果图列表；不包含交付文件和下载地址。
+目录响应包含商品名称、简介、Markdown 详情、状态、当前发布版本、更新说明、文件数量与效果图列表；不包含交付文件和下载地址。效果图按 `sort_order` 排序（v0.10.14），运营在控制台调整顺序后公开详情页与目录立即生效。
 
 商品资料字段（列表与详情一致）：
 
@@ -105,6 +105,25 @@ Prometheus 文本格式（`text/plain; version=0.0.4`），包含：
 ```
 
 常见错误：`invalid_code_format`、`code_not_found`、`code_unavailable`、`code_expired`、`rate_limited`。
+
+### `POST /api/v1/redeem/lookup`
+
+买家找回入口：只看状态、不消耗兑换次数（v0.10.14）。请求体同 `redeem`，限流按 IP 30 次/分钟。
+
+```json
+// 未兑换
+{ "status": "ASSIGNED", "product_name": "...", "code_ttl_until": "...", "access_days": 30, "max_downloads": 5 }
+
+// 权益生效中：同时重新签发交付门票
+{ "status": "ACTIVE", "product_name": "...", "access_token": "...", "valid_until": "...", "max_downloads": 5, "downloads_used": 0 }
+
+// 失效
+{ "status": "REVOKED", "product_name": "...", "hint": "code_revoked" }
+```
+
+- 状态集合：`ASSIGNED`、`ACTIVE`、`SUSPENDED`、`REVOKED`、`REFUNDED`、`EXPIRED`；只有 `ACTIVE` 返回 `access_token`。
+- **`ACTIVE` 会轮换门票**：服务端写入新的 `access_token_hash`，此前分发的旧链接立即失效。这是“找回”的代价，也是泄露链接的止损手段。
+- 不返回订单号、租户或其他买家数据；错误与 `redeem` 一致（`invalid_code_format` / `code_not_found` / `rate_limited`）。
 
 ### `GET /api/v1/delivery`
 
@@ -266,6 +285,8 @@ curl -s -X POST http://127.0.0.1:48080/api/v1/cp-7f3c/login/mfa \
 | `PUT` | `/products/{id}` | `product.write` |
 | `POST` | `/products/{id}/status` | `product.publish` |
 | `GET/POST` | `/products/{id}/images[...]` | `product.read` / `product.write` |
+| `PUT` | `/products/{id}/images/order` | `product.write`（完整排列，写审计） |
+| `PATCH` | `/products/{id}/images/{imageID}` | `product.write`（`alt_text`，≤240 字符） |
 | `GET` | `/products/{id}/releases` | `product.read` |
 | `POST` | `/products/{id}/releases` | `product.write` |
 | `POST` | `/products/{id}/releases/{releaseID}/status` | `product.publish` |

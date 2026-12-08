@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	_ "image/jpeg"
@@ -12,12 +14,62 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 )
 
 const maxProductImageBytes = 8 << 20
+
+// maxProductImageAltText bounds the operator-facing image description. The
+// limit counts characters, not bytes, so a 240-character Chinese description is
+// accepted exactly like a 240-character ASCII one.
+const maxProductImageAltText = 240
+
+var (
+	errInvalidImageOrder = errors.New("invalid product image order")
+	errInvalidImageAlt   = errors.New("invalid product image alt text")
+)
+
+// productImageOrderSQL is the single ordering contract for product images: the
+// operator-chosen sort_order first, then the historical columns as a stable
+// tie-break for rows that share a position.
+const productImageOrderSQL = ` ORDER BY sort_order, created_at, id`
+
+// normalizeProductImageAltText trims operator input and enforces the character
+// budget shared by the upload form and the inline editor.
+func normalizeProductImageAltText(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(trimmed) > maxProductImageAltText {
+		return "", errInvalidImageAlt
+	}
+	return trimmed, nil
+}
+
+// validateProductImageOrder reports whether requested is an exact permutation of
+// current: same length, no duplicates, no unknown IDs. Both slices must already
+// be scoped to one tenant and one product, so an image belonging to another
+// tenant or product is simply missing here and is rejected as a bad order.
+func validateProductImageOrder(current, requested []string) error {
+	if len(current) != len(requested) {
+		return errInvalidImageOrder
+	}
+	remaining := make(map[string]struct{}, len(current))
+	for _, id := range current {
+		remaining[id] = struct{}{}
+	}
+	for _, id := range requested {
+		if _, ok := remaining[id]; !ok {
+			return errInvalidImageOrder
+		}
+		delete(remaining, id)
+	}
+	if len(remaining) != 0 {
+		return errInvalidImageOrder
+	}
+	return nil
+}
 
 func inspectProductImage(data []byte) (string, string, error) {
 	config, format, err := image.DecodeConfig(bytes.NewReader(data))
@@ -137,7 +189,7 @@ func (a *App) uploadProductImage(w http.ResponseWriter, r *http.Request) {
 	item := productImage{ID: id, URL: "/api/v1/products/" + productID + "/images/" + id, AltText: altText, MIMEType: mimeType, SizeBytes: int64(len(data))}
 	tx, err := a.db.Begin(r.Context())
 	if err == nil {
-		_, err = tx.Exec(r.Context(), `INSERT INTO product_images (id, tenant_id, product_id, object_key, alt_text, mime_type, size_bytes) VALUES ($1, $2, $3, $4, $5, $6, $7)`, item.ID, requestTenantID(r), productID, key, item.AltText, item.MIMEType, item.SizeBytes)
+		_, err = tx.Exec(r.Context(), `INSERT INTO product_images (id, tenant_id, product_id, object_key, alt_text, mime_type, size_bytes, sort_order) VALUES ($1, $2, $3, $4, $5, $6, $7, (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM product_images WHERE product_id=$3 AND tenant_id=$2))`, item.ID, requestTenantID(r), productID, key, item.AltText, item.MIMEType, item.SizeBytes)
 	}
 	if err == nil {
 		var eventID string
@@ -160,6 +212,29 @@ func (a *App) uploadProductImage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, item)
 }
 
+// queryProductImages returns one product's images in display order. Callers pass
+// a tenant that came from the request context, never from the client.
+func (a *App) queryProductImages(ctx context.Context, productID, tenantID string) ([]productImage, error) {
+	rows, err := a.db.Query(ctx, `SELECT id, alt_text, mime_type, size_bytes, sort_order FROM product_images WHERE product_id=$1 AND tenant_id=$2`+productImageOrderSQL, productID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]productImage, 0)
+	for rows.Next() {
+		var item productImage
+		if err := rows.Scan(&item.ID, &item.AltText, &item.MIMEType, &item.SizeBytes, &item.SortOrder); err != nil {
+			return nil, err
+		}
+		item.URL = "/api/v1/products/" + productID + "/images/" + item.ID
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 func (a *App) listProductImages(w http.ResponseWriter, r *http.Request) {
 	productID := chi.URLParam(r, "productID")
 	var exists bool
@@ -172,30 +247,140 @@ func (a *App) listProductImages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "product_not_found", "Product was not found.")
 		return
 	}
-	rows, err := a.db.Query(r.Context(), `SELECT id, alt_text, mime_type, size_bytes FROM product_images WHERE product_id=$1 AND tenant_id=$2 ORDER BY created_at`, productID, requestTenantID(r))
+	items, err := a.queryProductImages(r.Context(), productID, requestTenantID(r))
 	if err != nil {
 		a.logError(r, "list product images failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Images could not be loaded.")
 		return
 	}
-	defer rows.Close()
-	items := make([]productImage, 0)
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// reorderProductImages stores an operator-chosen display order. The payload must
+// be the exact permutation of this product's images: a missing, extra, duplicated
+// or foreign image ID is rejected instead of silently renumbered.
+func (a *App) reorderProductImages(w http.ResponseWriter, r *http.Request) {
+	productID := chi.URLParam(r, "productID")
+	var payload struct {
+		ImageIDs []string `json:"image_ids"`
+	}
+	if err := decodeJSON(w, r, &payload); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_image_order", "Send image_ids as the full ordered list of this product's images.")
+		return
+	}
+	var exists bool
+	if err := a.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM products WHERE id=$1 AND tenant_id=$2)`, productID, requestTenantID(r)).Scan(&exists); err != nil {
+		a.logError(r, "check product for image reorder failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The image order could not be saved.")
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, "product_not_found", "Product was not found.")
+		return
+	}
+	tx, err := a.db.Begin(r.Context())
+	if err != nil {
+		a.logError(r, "begin product image reorder failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The image order could not be saved.")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	rows, err := tx.Query(r.Context(), `SELECT id FROM product_images WHERE product_id=$1 AND tenant_id=$2`+productImageOrderSQL, productID, requestTenantID(r))
+	if err != nil {
+		a.logError(r, "load product image order failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The image order could not be saved.")
+		return
+	}
+	current := make([]string, 0)
 	for rows.Next() {
-		var item productImage
-		if err := rows.Scan(&item.ID, &item.AltText, &item.MIMEType, &item.SizeBytes); err != nil {
-			a.logError(r, "scan product image failed", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Images could not be loaded.")
+		var imageID string
+		if err := rows.Scan(&imageID); err != nil {
+			rows.Close()
+			a.logError(r, "scan product image id failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The image order could not be saved.")
 			return
 		}
-		item.URL = "/api/v1/products/" + productID + "/images/" + item.ID
-		items = append(items, item)
+		current = append(current, imageID)
 	}
 	if err := rows.Err(); err != nil {
-		a.logError(r, "iterate product images failed", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Images could not be loaded.")
+		rows.Close()
+		a.logError(r, "iterate product image ids failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The image order could not be saved.")
+		return
+	}
+	rows.Close()
+	if err := validateProductImageOrder(current, payload.ImageIDs); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_image_order", "The new order must list every image of this product exactly once.")
+		return
+	}
+	for position, imageID := range payload.ImageIDs {
+		if _, err := tx.Exec(r.Context(), `UPDATE product_images SET sort_order=$1 WHERE id=$2 AND product_id=$3 AND tenant_id=$4`, position, imageID, productID, requestTenantID(r)); err != nil {
+			a.logError(r, "save product image order failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The image order could not be saved.")
+			return
+		}
+	}
+	if len(payload.ImageIDs) > 0 {
+		orderedIDs, marshalErr := json.Marshal(payload.ImageIDs)
+		if marshalErr != nil {
+			a.logError(r, "encode product image order audit failed", marshalErr)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The image order could not be saved.")
+			return
+		}
+		eventID, err := randomID()
+		if err == nil {
+			_, err = tx.Exec(r.Context(), `INSERT INTO admin_events (id, tenant_id, actor, action, resource_type, resource_id, metadata_json) VALUES ($1,$2,$3,'PRODUCT_IMAGES_REORDERED','product',$4,jsonb_build_object('product_id',$5::text,'image_ids',$6::jsonb))`, eventID, requestTenantID(r), operatorActor(r), productID, productID, string(orderedIDs))
+		}
+		if err != nil {
+			a.logError(r, "audit product image reorder failed", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "The image order could not be saved.")
+			return
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		a.logError(r, "commit product image reorder failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The image order could not be saved.")
+		return
+	}
+	items, err := a.queryProductImages(r.Context(), productID, requestTenantID(r))
+	if err != nil {
+		a.logError(r, "reload product images after reorder failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The image order was saved but the list could not be reloaded.")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// updateProductImageAltText edits the description shown on the public detail
+// page. The row lookup is scoped by tenant and product, so an image of another
+// tenant answers 404 instead of leaking its existence.
+func (a *App) updateProductImageAltText(w http.ResponseWriter, r *http.Request) {
+	productID, imageID := chi.URLParam(r, "productID"), chi.URLParam(r, "imageID")
+	var payload struct {
+		AltText *string `json:"alt_text"`
+	}
+	if err := decodeJSON(w, r, &payload); err != nil || payload.AltText == nil {
+		writeError(w, http.StatusBadRequest, "invalid_image_alt", "Send alt_text for this image.")
+		return
+	}
+	altText, err := normalizeProductImageAltText(*payload.AltText)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_image_alt", "Image description must be at most 240 characters.")
+		return
+	}
+	item := productImage{ID: imageID, AltText: altText}
+	err = a.db.QueryRow(r.Context(), `UPDATE product_images SET alt_text=$1 WHERE id=$2 AND product_id=$3 AND tenant_id=$4 RETURNING mime_type, size_bytes`, altText, imageID, productID, requestTenantID(r)).Scan(&item.MIMEType, &item.SizeBytes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "image_not_found", "Image was not found for this product.")
+		return
+	}
+	if err != nil {
+		a.logError(r, "update product image alt text failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "The image description could not be saved.")
+		return
+	}
+	item.URL = "/api/v1/products/" + productID + "/images/" + item.ID
+	writeJSON(w, http.StatusOK, item)
 }
 
 func (a *App) deleteProductImage(w http.ResponseWriter, r *http.Request) {

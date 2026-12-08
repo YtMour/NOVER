@@ -2,6 +2,22 @@
 
 本文件记录 NOVER 对外可见的版本变化。版本号与 git tag（建议 `v0.2.0`）对齐。
 
+## [0.10.14] - 2026-12-08
+
+主题：买家找回入口与商品图片排序。
+
+### 新增
+
+- **兑换码找回 / 状态查询**：`POST /api/v1/redeem/lookup`，公开接口、按 IP 限流。返回 `ASSIGNED` / `ACTIVE` / `SUSPENDED` / `REVOKED` / `REFUNDED` / `EXPIRED` 六态；只有 `ACTIVE` 重新签发交付门票并轮换 `access_token_hash`（旧链接立即失效），其余状态绝不返回 token。
+- 用户端兑换表单下新增「忘记链接？查询兑换码状态」：展开后输入码查询，展示状态卡片；生效中可直接进入交付空间，失效态给出原因与联系卖家提示。
+- **商品图片排序**：迁移 `0016` 增加 `product_images.sort_order` 并按创建顺序回填；列表、公开详情与目录统一按 `sort_order, created_at, id` 排序。
+- `PUT /products/{id}/images/order`（必须是该商品全部图片的精确排列，否则 `400 invalid_image_order`）与 `PATCH /products/{id}/images/{imageID}`（`alt_text` ≤240 字符），均写审计。
+- 控制台图片管理新增上移/下移与内联说明编辑，保存后立即刷新；列表返回 `sort_order` 便于核对。
+
+### 修复
+
+- 重复兑换已兑换码时改为**轮换**门票（新 token + 更新哈希），与找回接口语义一致，泄露的旧链接不再长期有效。
+
 ## [0.10.13] - 2026-12-08
 
 主题：告警闭环、批量兑换码与 README 重构。
